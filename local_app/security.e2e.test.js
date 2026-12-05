@@ -464,6 +464,62 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(exported.treatmentRecords.map(r => r.id)).toContain('orphan-1');
     });
 
+    test('BUG-R1-1: 顧客と別顧客の施術記録の id が同じでも、写真は混ざらず、顧客を消しても他人の写真は残る', async () => {
+        await openFreshPage();
+        const base = validData();
+        await importJson({
+            ...base,
+            customers: [
+                { ...base.customers[0], id: 'same-id' },
+                base.customers[1]
+            ],
+            // 鈴木さんの記録に、山田さんの顧客 id と同じ id を付け、写真を3枚持たせる
+            treatmentRecords: [{ ...base.treatmentRecords[0], id: 'same-id', customerId: 'c-suzuki' }],
+            media: base.media.map(m => ({ ...m, parentId: 'same-id', parentType: 'treatment_record' }))
+        });
+        const shown = await page.evaluate(async () => ({
+            customer: (await getMediaByParent('same-id', 'customer')).length,
+            record: (await getMediaByParent('same-id', 'treatment_record')).length
+        }));
+        expect(shown).toEqual({ customer: 0, record: 3 });
+
+        // 山田さんを削除する
+        const deleting = page.evaluate(() => deleteCustomer('same-id'));
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await deleting;
+        const left = await page.evaluate(async () => ({
+            customers: (await getAllFromStore('customers')).map(c => c.id).sort(),
+            records: (await getAllFromStore('treatment_records')).map(r => r.id),
+            media: (await getAllFromStore('media')).length
+        }));
+        expect(left).toEqual({ customers: ['c-suzuki'], records: ['same-id'], media: 3 });
+    });
+
+    test('BUG-R1-3: 確認の間に別タブで親の顧客が消えたら、インポートは何も書き込まず失敗する', async () => {
+        await openFreshPage();
+        const base = validData();
+        await importJson({ ...base, treatmentRecords: [], media: [] });
+        // 既存の山田さんだけを参照する記録のファイル
+        await clickTab('settings');
+        const file = writeTmp(`race-${Date.now()}.json`, {
+            appName: 'smrm', customers: [],
+            treatmentRecords: [{ ...base.treatmentRecords[0], id: 'r-race' }],
+            media: base.media.map(m => ({ ...m, id: `race-${m.id}`, parentId: 'r-race' }))
+        });
+        await (await page.$('#import-file')).uploadFile(file);
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        // 確認ダイアログの間に、別タブで山田さんが消された状態を作る
+        await page.evaluate(() => deleteFromStore('customers', 'c-yamada'));
+        await page.click('#confirm-ok');
+        await waitToast('インポートに失敗しました');
+        const left = await page.evaluate(async () => ({
+            records: (await getAllFromStore('treatment_records')).length,
+            media: (await getAllFromStore('media')).length
+        }));
+        expect(left).toEqual({ records: 0, media: 0 });
+    });
+
     test('BUG-B10: 全データ削除の後、選んでいた顧客のカルテが画面に残らない', async () => {
         await openFreshPage();
         await importJson(validData());

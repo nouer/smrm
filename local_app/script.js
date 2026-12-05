@@ -448,16 +448,22 @@ async function saveMedia(mediaRecord) {
     return addToStore('media', mediaRecord);
 }
 
-async function getMediaByParent(parentId) {
-    return getByIndex('media', 'parentId', parentId);
+// 写真は親の種類（customer / treatment_record）と id の組で探す。
+// id だけで探すと、顧客と施術記録の id がたまたま同じとき、別の親の写真が混ざって表示・削除される
+async function getMediaByParent(parentId, parentType) {
+    if (parentType !== 'customer' && parentType !== 'treatment_record') {
+        throw new Error('getMediaByParent: parentType が不正です');
+    }
+    const items = await getByIndex('media', 'parentId', parentId);
+    return items.filter(m => m.parentType === parentType);
 }
 
 async function deleteMedia(mediaId) {
     return deleteFromStore('media', mediaId);
 }
 
-async function deleteMediaByParent(parentId) {
-    const items = await getMediaByParent(parentId);
+async function deleteMediaByParent(parentId, parentType) {
+    const items = await getMediaByParent(parentId, parentType);
     for (const item of items) {
         await deleteFromStore('media', item.id);
     }
@@ -927,7 +933,7 @@ async function updateCustomerBars() {
     if (gender) metaParts.push(gender);
     const metaText = metaParts.join(' / ');
 
-    const customerMedia = await getMediaByParent(selectedCustomer.id);
+    const customerMedia = await getMediaByParent(selectedCustomer.id, 'customer');
     const photoHtml = customerMedia.length > 0
         ? `<div class="media-inline-thumbs" data-field-key="customer.photo">${customerMedia.map(m =>
             savedMediaImgHtml(m)
@@ -1073,7 +1079,7 @@ async function openCustomerDetail(customerId) {
     html += '</div>';
 
     // 写真
-    const customerMedia = await getMediaByParent(customerId);
+    const customerMedia = await getMediaByParent(customerId, 'customer');
     if (customerMedia.length > 0) {
         html += `<div class="detail-section" data-field-key="customer.photo">`;
         html += '<h4>写真</h4>';
@@ -1145,7 +1151,7 @@ async function openCustomerForm(customerId) {
         clearMediaStaging('customer');
         const customerMediaArea = document.getElementById('customer-media-area');
         if (customerMediaArea) {
-            const customerMedia = await getMediaByParent(customer.id);
+            const customerMedia = await getMediaByParent(customer.id, 'customer');
             renderSavedMedia(customerMedia, customerMediaArea);
         }
     } else {
@@ -1334,11 +1340,11 @@ async function deleteCustomer(customerId) {
     try {
         const records = await getByIndex('treatment_records', 'customerId', customerId);
         for (const r of records) {
-            await deleteMediaByParent(r.id);
+            await deleteMediaByParent(r.id, 'treatment_record');
             await deleteFromStore('treatment_records', r.id);
         }
 
-        await deleteMediaByParent(customerId);
+        await deleteMediaByParent(customerId, 'customer');
         await deleteFromStore('customers', customerId);
 
         if (selectedCustomerId === customerId) {
@@ -1467,7 +1473,7 @@ async function loadRecentRecords() {
     }
 
     for (const r of recent) {
-        r._media = await getMediaByParent(r.id);
+        r._media = await getMediaByParent(r.id, 'treatment_record');
     }
     container.innerHTML = recent.map(r => renderRecentRecord(r)).join('');
     applyDisplaySettings(await loadDisplaySettings());
@@ -1527,7 +1533,7 @@ async function openRecordDetail(recordId) {
     const record = await getFromStore('treatment_records', recordId);
     if (!record) return;
 
-    const media = await getMediaByParent(recordId);
+    const media = await getMediaByParent(recordId, 'treatment_record');
     const bc = record.bodyCondition || {};
 
     let html = '<div class="detail-content">';
@@ -1616,7 +1622,9 @@ async function openEditRecord(recordId) {
     const editMenuSelect = document.getElementById('edit-treatment-menu');
     const menus = await loadTreatmentMenus();
     editMenuSelect._menuCache = menus;
-    let matchId = record.treatmentMenuId || null;
+    // id で見つからなければ名前で探す（取り込みでメニューの id が変わった記録でも、メニューを失わない）
+    let matchId = record.treatmentMenuId && menus.some(m => m.id === record.treatmentMenuId)
+        ? record.treatmentMenuId : null;
     if (!matchId && record.treatmentMenu) {
         const match = menus.find(m => m.name === record.treatmentMenu);
         if (match) matchId = match.id;
@@ -1632,7 +1640,7 @@ async function openEditRecord(recordId) {
     clearMediaStaging('edit_treatment_record');
     const editMediaArea = document.getElementById('edit-record-media-area');
     if (editMediaArea) {
-        const recordMedia = await getMediaByParent(record.id);
+        const recordMedia = await getMediaByParent(record.id, 'treatment_record');
         renderSavedMedia(recordMedia, editMediaArea);
     }
 
@@ -1715,7 +1723,7 @@ async function deleteRecord(recordId) {
     if (!ok) return;
 
     try {
-        await deleteMediaByParent(recordId);
+        await deleteMediaByParent(recordId, 'treatment_record');
         await deleteFromStore('treatment_records', recordId);
         await loadRecentRecords();
         await loadHistory();
@@ -1826,7 +1834,7 @@ async function loadHistory() {
 
         const events = [];
         for (const r of records) {
-            r._media = await getMediaByParent(r.id);
+            r._media = await getMediaByParent(r.id, 'treatment_record');
             events.push({
                 type: 'treatment_record',
                 date: r.visitedAt,
@@ -2113,6 +2121,15 @@ async function importAllData(data, progress) {
         const existing = new Set(keys);
         return items.filter(item => !existing.has(item.id));
     };
+    // 確認ダイアログを待つ間に別のタブで親が消えていないかを、書き込みの直前にもう一度確かめる
+    const customerIds = new Set([...customerKeys, ...data.customers.map(c => c.id)]);
+    const recordIds = new Set([...recordKeys, ...data.treatmentRecords.map(r => r.id)]);
+    const lostRecord = data.treatmentRecords.find(r => !customerIds.has(r.customerId));
+    const lostMedia = (data.media || []).find(m =>
+        !(m.parentType === 'customer' ? customerIds : recordIds).has(m.parentId));
+    if (lostRecord || lostMedia) {
+        throw new Error('取り込み先の顧客または施術記録が、確認の間に削除されました。もう一度インポートしてください');
+    }
     const customers = skipExisting(data.customers, customerKeys);
     const records = skipExisting(data.treatmentRecords, recordKeys);
     const media = skipExisting(data.media || [], mediaKeys);

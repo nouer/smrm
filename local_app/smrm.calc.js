@@ -196,6 +196,8 @@ function validateTreatmentMenu(menu) {
 function mergeMenusByName(existing, imported) {
     const result = existing.map(m => ({ ...m }));
     const existingNames = new Set(result.map(m => m.name));
+    // 名前が違えば別のメニューとして足すので、id も重ならないようにする（改名後に旧バックアップを取り込むと同じ id が来る）
+    const usedIds = new Set(result.map(m => m.id));
     let maxSortOrder = result.length > 0
         ? Math.max(...result.map(m => typeof m.sortOrder === 'number' ? m.sortOrder : -1))
         : -1;
@@ -203,8 +205,10 @@ function mergeMenusByName(existing, imported) {
     for (const imp of imported) {
         if (existingNames.has(imp.name)) continue;
         maxSortOrder++;
+        const id = imp.id && !usedIds.has(imp.id) ? imp.id : generateUUID();
+        usedIds.add(id);
         result.push({
-            id: imp.id || generateUUID(),
+            id,
             name: imp.name,
             defaultDuration: imp.defaultDuration != null ? imp.defaultDuration : null,
             sortOrder: maxSortOrder

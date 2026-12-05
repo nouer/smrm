@@ -472,6 +472,26 @@ describe('validateTreatmentMenu - 施術メニューバリデーション', () =
 // 1.6c メニューマージ
 // ============================================================
 describe('mergeMenusByName - メニューマージ', () => {
+    test('UT-MENU-ID-001: 改名後に旧バックアップを取り込んでも id が重ならない（codex R1-2）', () => {
+        const existing = [{ id: 'm1', name: '改名後', defaultDuration: 60, sortOrder: 0 }];
+        const imported = [{ id: 'm1', name: '改名前', defaultDuration: 60, sortOrder: 0 }];
+        const result = mergeMenusByName(existing, imported);
+        const ids = result.map(m => m.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(result.map(m => m.name).sort()).toEqual(['改名前', '改名後'].sort());
+        // マージ結果をそのままエクスポートしても、取り込み直せる
+        const backup = { appName: 'smrm', customers: [], treatmentRecords: [], treatmentMenus: result };
+        expect(validateImportData(backup).valid).toBe(true);
+    });
+
+    test('UT-MENU-ID-002: 取り込むメニュー同士の id が既存の別名と重なっても一意にする', () => {
+        const existing = [{ id: 'a', name: 'A', defaultDuration: null, sortOrder: 0 }];
+        const imported = [{ id: 'a', name: 'B', defaultDuration: null, sortOrder: 0 }, { id: 'c', name: 'C', defaultDuration: null, sortOrder: 1 }];
+        const ids = mergeMenusByName(existing, imported).map(m => m.id);
+        expect(new Set(ids).size).toBe(3);
+        expect(ids).toContain('c');
+    });
+
     test('UT-MM-001: 重複なしマージ', () => {
         const existing = [
             { id: 'a', name: 'メニューA', defaultDuration: 60, sortOrder: 0 }
