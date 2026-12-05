@@ -554,9 +554,9 @@
     </div>
 
     <!-- 写真ライトボックス -->
-    <div id="media-lightbox-overlay" class="overlay" onclick="closeLightbox()">
-        <div class="media-lightbox-content" onclick="event.stopPropagation()">
-            <button class="media-lightbox-close" onclick="closeLightbox()">&times;</button>
+    <div id="media-lightbox-overlay" class="overlay" data-action="close-lightbox">
+        <div class="media-lightbox-content" data-action="lightbox-content">
+            <button class="media-lightbox-close" data-action="close-lightbox">&times;</button>
             <img id="media-lightbox-img" src="" alt="拡大画像">
         </div>
     </div>

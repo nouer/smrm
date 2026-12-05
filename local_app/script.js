@@ -185,8 +185,8 @@ function getDefaultDisplaySettings() {
     return {
         id: 'display_settings',
         fields: {
-            customer: { code: true, kana: true, phone: true, email: true, address: true, occupation: true, firstVisit: true, practitioner: true, memo: true, allergies: true, histories: true, photo: true },
-            treatment: { menu: true, duration: true, bodyCondition: true, photo: true }
+            customer: { ...DISPLAY_SETTING_FIELDS.customer },
+            treatment: { ...DISPLAY_SETTING_FIELDS.treatment }
         }
     };
 }
@@ -313,8 +313,8 @@ function addMenuSettingsRow(menu) {
     const name = (menu && menu.name) || '';
     const duration = (menu && menu.defaultDuration) || '';
     row.innerHTML = `<input type="text" class="menu-name-input" placeholder="メニュー名" value="${escapeHtml(name)}">
-        <input type="number" class="menu-duration-input" placeholder="時間(分)" min="1" max="480" value="${duration !== null ? escapeHtml(String(duration)) : ''}">
-        <button type="button" class="btn btn-sm btn-danger" onclick="removeMenuSettingsRow(this)">✕</button>`;
+        <input type="number" class="menu-duration-input" placeholder="時間(分)" min="1" max="480" value="${escapeHtml(toIntText(duration))}">
+        <button type="button" class="btn btn-sm btn-danger" data-action="remove-menu-row">✕</button>`;
     container.appendChild(row);
     row.querySelector('.menu-name-input').addEventListener('input', scheduleMenuSettingsSave);
     row.querySelector('.menu-duration-input').addEventListener('input', scheduleMenuSettingsSave);
@@ -519,13 +519,14 @@ function renderMediaStaging(parentType, containerEl) {
     items.forEach((item, idx) => {
         const div = document.createElement('div');
         div.className = 'media-thumb-item';
-        div.innerHTML = `<img src="${item.thumbnail}" alt="${escapeHtml(item.fileName)}" onclick="openMediaLightbox('${item.id}', 'staging', '${parentType}')">
-            <button type="button" class="media-thumb-remove" onclick="removeStagedMedia('${parentType}', ${idx}, this)">&times;</button>`;
+        div.innerHTML = `<img src="${escapeHtml(item.thumbnail)}" alt="${escapeHtml(item.fileName)}" data-action="open-media" data-media-id="${escapeHtml(item.id)}" data-source="staging" data-parent-type="${escapeHtml(parentType)}">
+            <button type="button" class="media-thumb-remove" data-action="remove-staged-media" data-parent-type="${escapeHtml(parentType)}" data-index="${Number(idx)}">&times;</button>`;
         grid.appendChild(div);
     });
 }
 
 function removeStagedMedia(parentType, index, btnEl) {
+    if (!Object.prototype.hasOwnProperty.call(mediaStagingBuffers, parentType)) return;
     mediaStagingBuffers[parentType].splice(index, 1);
     const container = btnEl.closest('.media-attach-area');
     if (container) renderMediaStaging(parentType, container);
@@ -540,8 +541,8 @@ function renderSavedMedia(mediaItems, containerEl) {
         div.className = 'media-thumb-item';
         div.dataset.saved = 'true';
         div.dataset.mediaId = item.id;
-        div.innerHTML = `<img src="${item.thumbnail}" alt="${escapeHtml(item.fileName)}" onclick="openMediaLightbox('${item.id}', 'saved')">
-            <button type="button" class="media-thumb-remove" onclick="deleteSavedMedia('${item.id}', this)">&times;</button>`;
+        div.innerHTML = `<img src="${escapeHtml(item.thumbnail)}" alt="${escapeHtml(item.fileName)}" data-action="open-media" data-media-id="${escapeHtml(item.id)}" data-source="saved">
+            <button type="button" class="media-thumb-remove" data-action="delete-saved-media" data-media-id="${escapeHtml(item.id)}">&times;</button>`;
         grid.appendChild(div);
     });
 }
@@ -645,6 +646,60 @@ const GENDER_MAP = { male: '男性', female: '女性', other: 'その他' };
 
 // ===== UI ユーティリティ =====
 
+/**
+ * 整数として表示できる値を文字列で返す（HTML へ埋め込む数値はこれを通す）
+ * @returns {string} 整数でなければ空文字
+ */
+function toIntText(value) {
+    if (value === null || value === undefined || value === '') return '';
+    const n = Number(value);
+    return Number.isInteger(n) ? String(n) : '';
+}
+
+/** 保存済み写真のサムネイル。クリックは data-action で受ける */
+function savedMediaImgHtml(m, className) {
+    const cls = className ? ` class="${className}"` : '';
+    return `<img src="${escapeHtml(m.thumbnail)}" alt="${escapeHtml(m.fileName)}" data-action="open-media" data-media-id="${escapeHtml(m.id)}" data-source="saved"${cls}>`;
+}
+
+// ===== クリックの委譲（インラインの onclick を使わない。CSP の script-src 'self' に合わせる） =====
+
+const CLICK_ACTIONS = {
+    'select-customer': (el) => selectCustomer(el.dataset.customerId),
+    'customer-detail': (el) => openCustomerDetail(el.dataset.customerId),
+    'customer-edit': (el) => openCustomerForm(el.dataset.customerId),
+    'customer-delete': (el) => deleteCustomer(el.dataset.customerId),
+    'record-detail': (el) => openRecordDetail(el.dataset.recordId),
+    'record-edit': (el) => openEditRecord(el.dataset.recordId),
+    'record-delete': (el) => deleteRecord(el.dataset.recordId),
+    'timeline-toggle': (el, event) => handleTimelineClick(el, event),
+    'history-page': (el) => {
+        const page = Number(el.dataset.page);
+        if (!Number.isInteger(page)) return;
+        historyPage = page;
+        loadHistory();
+    },
+    'open-media': (el) => openMediaLightbox(el.dataset.mediaId, el.dataset.source, el.dataset.parentType),
+    'remove-staged-media': (el) => removeStagedMedia(el.dataset.parentType, Number(el.dataset.index), el),
+    'delete-saved-media': (el) => deleteSavedMedia(el.dataset.mediaId, el),
+    'remove-menu-row': (el) => removeMenuSettingsRow(el),
+    'remove-parent-row': (el) => { if (el.parentElement) el.parentElement.remove(); },
+    'close-lightbox': () => closeLightbox(),
+    'lightbox-content': () => { /* 画像の上のクリックでは閉じない */ }
+};
+
+function handleActionClick(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    // いちばん内側の data-action だけを実行する（カードの中のボタンを押してもカードは反応しない）
+    const el = target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    const handler = Object.prototype.hasOwnProperty.call(CLICK_ACTIONS, el.dataset.action)
+        ? CLICK_ACTIONS[el.dataset.action]
+        : null;
+    if (handler) handler(el, event);
+}
+
 function showMessage(_elementId, text, type) {
     const container = document.getElementById('toast-container');
     const toast = document.createElement('div');
@@ -734,10 +789,11 @@ function renderCustomerCard(customer, media) {
     const metaText = metaParts.join(' / ');
     const initial = customer.name ? customer.name.charAt(0) : '?';
     const thumbHtml = media
-        ? `<img src="${media.thumbnail}" alt="" class="customer-card-thumb">`
+        ? `<img src="${escapeHtml(media.thumbnail)}" alt="" class="customer-card-thumb">`
         : `<span class="customer-card-thumb customer-card-initial">${escapeHtml(initial)}</span>`;
 
-    return `<div class="customer-card${isSelected}" data-customer-id="${customer.id}" onclick="selectCustomer('${customer.id}')">
+    const cid = escapeHtml(customer.id);
+    return `<div class="customer-card${isSelected}" data-customer-id="${cid}" data-action="select-customer">
         ${thumbHtml}
         <div class="customer-card-header">
             <span class="customer-code">${escapeHtml(customer.customerCode || '---')}</span>
@@ -745,12 +801,12 @@ function renderCustomerCard(customer, media) {
         </div>
         <div class="customer-card-body">
             <span class="customer-name">${escapeHtml(customer.name)}</span>
-            ${metaText ? `<span class="customer-meta">${metaText}</span>` : ''}
+            ${metaText ? `<span class="customer-meta">${escapeHtml(metaText)}</span>` : ''}
         </div>
         <div class="customer-card-actions">
-            <button class="btn btn-sm btn-secondary" onclick="event.stopPropagation(); openCustomerDetail('${customer.id}')">詳細</button>
-            <button class="btn btn-sm btn-primary" onclick="event.stopPropagation(); openCustomerForm('${customer.id}')">編集</button>
-            <button class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteCustomer('${customer.id}')">削除</button>
+            <button class="btn btn-sm btn-secondary" data-action="customer-detail" data-customer-id="${cid}">詳細</button>
+            <button class="btn btn-sm btn-primary" data-action="customer-edit" data-customer-id="${cid}">編集</button>
+            <button class="btn btn-sm btn-danger" data-action="customer-delete" data-customer-id="${cid}">削除</button>
         </div>
     </div>`;
 }
@@ -813,13 +869,13 @@ async function updateCustomerBars() {
     const customerMedia = await getMediaByParent(selectedCustomer.id);
     const photoHtml = customerMedia.length > 0
         ? `<div class="media-inline-thumbs" data-field-key="customer.photo">${customerMedia.map(m =>
-            `<img src="${m.thumbnail}" alt="${escapeHtml(m.fileName)}" onclick="openMediaLightbox('${m.id}', 'saved')">`
+            savedMediaImgHtml(m)
         ).join('')}</div>`
         : '';
 
     const barHtml = `<span class="customer-bar-code">${escapeHtml(selectedCustomer.customerCode || '---')}</span>
         <span class="customer-bar-name">${escapeHtml(selectedCustomer.name)}</span>
-        ${metaText ? `<span class="customer-bar-meta">${metaText}</span>` : ''}
+        ${metaText ? `<span class="customer-bar-meta">${escapeHtml(metaText)}</span>` : ''}
         ${photoHtml}`;
 
     const barIds = ['selected-customer-bar', 'history-customer-bar'];
@@ -840,8 +896,12 @@ function showAllergyWarning() {
         return;
     }
 
+    if (!Array.isArray(selectedCustomer.allergies)) {
+        warningEl.style.display = 'none';
+        return;
+    }
     const allergens = selectedCustomer.allergies
-        .map(a => escapeHtml(a.allergen || a))
+        .map(a => escapeHtml(typeof a === 'string' ? a : (a && a.allergen) || ''))
         .join('、');
     warningEl.innerHTML = `<strong>アレルギー:</strong> ${allergens}`;
     warningEl.style.display = '';
@@ -920,11 +980,11 @@ async function openCustomerDetail(customerId) {
     const severityBadge = { mild: 'badge-success', moderate: 'badge-warning', severe: 'badge-danger' };
     html += `<div class="detail-section" data-field-key="customer.allergies">`;
     html += '<h4>アレルギー情報</h4>';
-    if (customer.allergies && customer.allergies.length > 0) {
+    if (Array.isArray(customer.allergies) && customer.allergies.length > 0) {
         html += '<ul class="detail-tag-list">';
         customer.allergies.forEach(a => {
             const allergen = typeof a === 'string' ? a : (a.allergen || '');
-            const severity = typeof a === 'object' ? a.severity : '';
+            const severity = (a && typeof a === 'object') ? a.severity : '';
             const sevLabel = severityMap[severity] || '';
             const sevClass = severityBadge[severity] || '';
             const sevHtml = sevLabel ? ` <span class="badge ${sevClass}">${sevLabel}</span>` : '';
@@ -939,10 +999,10 @@ async function openCustomerDetail(customerId) {
     // 既往歴
     html += `<div class="detail-section" data-field-key="customer.histories">`;
     html += '<h4>既往歴</h4>';
-    if (customer.medicalHistory && customer.medicalHistory.length > 0) {
+    if (Array.isArray(customer.medicalHistory) && customer.medicalHistory.length > 0) {
         html += '<ul class="detail-tag-list">';
         customer.medicalHistory.forEach(h => {
-            const text = typeof h === 'string' ? h : (h.condition || '');
+            const text = typeof h === 'string' ? h : ((h && h.condition) || '');
             html += `<li>${escapeHtml(text)}</li>`;
         });
         html += '</ul>';
@@ -958,7 +1018,7 @@ async function openCustomerDetail(customerId) {
         html += '<h4>写真</h4>';
         html += '<div class="media-inline-thumbs">';
         customerMedia.forEach(m => {
-            html += `<img src="${m.thumbnail}" alt="${escapeHtml(m.fileName)}" onclick="openMediaLightbox('${m.id}', 'saved')">`;
+            html += savedMediaImgHtml(m);
         });
         html += '</div></div>';
     }
@@ -1013,11 +1073,11 @@ async function openCustomerForm(customerId) {
         document.getElementById('input-customer-practitioner').value = customer.practitioner || '';
         document.getElementById('input-customer-memo').value = customer.memo || '';
 
-        if (customer.allergies && customer.allergies.length > 0) {
+        if (Array.isArray(customer.allergies) && customer.allergies.length > 0) {
             customer.allergies.forEach(a => addAllergyRow(a));
         }
 
-        if (customer.medicalHistory && customer.medicalHistory.length > 0) {
+        if (Array.isArray(customer.medicalHistory) && customer.medicalHistory.length > 0) {
             customer.medicalHistory.forEach(h => addHistoryRow(h));
         }
 
@@ -1049,15 +1109,15 @@ function addAllergyRow(allergy) {
     const severity = (typeof allergy === 'object' && allergy && allergy.severity) || '';
     const note = (typeof allergy === 'object' && allergy && allergy.note) || '';
 
-    row.innerHTML = `<input type="text" class="allergy-allergen" placeholder="アレルゲン" value="${escapeHtml(allergen)}">
+    row.innerHTML = `<input type="text" class="allergy-allergen" placeholder="アレルゲン" maxlength="100" value="${escapeHtml(allergen)}">
         <select class="allergy-severity">
             <option value="">重症度</option>
             <option value="mild"${severity === 'mild' ? ' selected' : ''}>軽度</option>
             <option value="moderate"${severity === 'moderate' ? ' selected' : ''}>中等度</option>
             <option value="severe"${severity === 'severe' ? ' selected' : ''}>重度</option>
         </select>
-        <input type="text" class="allergy-note" placeholder="備考" value="${escapeHtml(note)}">
-        <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>`;
+        <input type="text" class="allergy-note" placeholder="備考" maxlength="1000" value="${escapeHtml(note)}">
+        <button type="button" class="btn btn-sm btn-danger" data-action="remove-parent-row">✕</button>`;
     container.appendChild(row);
 }
 
@@ -1069,9 +1129,9 @@ function addHistoryRow(history) {
     const condition = (typeof history === 'string') ? history : (history && history.condition) || '';
     const note = (typeof history === 'object' && history && history.note) || '';
 
-    row.innerHTML = `<input type="text" class="history-condition" placeholder="疾患・状態" value="${escapeHtml(condition)}">
-        <input type="text" class="history-note" placeholder="備考" value="${escapeHtml(note)}">
-        <button type="button" class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">✕</button>`;
+    row.innerHTML = `<input type="text" class="history-condition" placeholder="疾患・状態" maxlength="200" value="${escapeHtml(condition)}">
+        <input type="text" class="history-note" placeholder="備考" maxlength="1000" value="${escapeHtml(note)}">
+        <button type="button" class="btn btn-sm btn-danger" data-action="remove-parent-row">✕</button>`;
     container.appendChild(row);
 }
 
@@ -1349,16 +1409,16 @@ function renderRecentRecord(record) {
     const bc = record.bodyCondition || {};
 
     let conditionHtml = '';
-    if (bc.painLevel != null && bc.painLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-pain">痛み ${bc.painLevel}/10</span>`;
+    if (toIntText(bc.painLevel) && Number(bc.painLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-pain">痛み ${toIntText(bc.painLevel)}/10</span>`;
     }
-    if (bc.stiffnessLevel != null && bc.stiffnessLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-stiffness">凝り ${bc.stiffnessLevel}/10</span>`;
+    if (toIntText(bc.stiffnessLevel) && Number(bc.stiffnessLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-stiffness">凝り ${toIntText(bc.stiffnessLevel)}/10</span>`;
     }
-    if (bc.fatigueLevel != null && bc.fatigueLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-fatigue">疲労 ${bc.fatigueLevel}/10</span>`;
+    if (toIntText(bc.fatigueLevel) && Number(bc.fatigueLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-fatigue">疲労 ${toIntText(bc.fatigueLevel)}/10</span>`;
     }
-    if (bc.areas && bc.areas.length > 0) {
+    if (Array.isArray(bc.areas) && bc.areas.length > 0) {
         conditionHtml += `<span class="condition-tag condition-areas">${bc.areas.map(a => escapeHtml(a)).join('・')}</span>`;
     }
 
@@ -1369,23 +1429,24 @@ function renderRecentRecord(record) {
     if (record.afterNotes) treatmentSummary += `<div class="treatment-summary-item"><span class="treatment-label treatment-after">後記</span> ${escapeHtml(record.afterNotes)}</div>`;
 
     const menuHtml = record.treatmentMenu
-        ? `<span class="menu-badge">${escapeHtml(record.treatmentMenu)}${record.duration ? ` (${record.duration}分)` : ''}</span>`
+        ? `<span class="menu-badge">${escapeHtml(record.treatmentMenu)}${toIntText(record.duration) ? ` (${toIntText(record.duration)}分)` : ''}</span>`
         : '';
 
     const mediaHtml = (record._media && record._media.length > 0)
         ? `<div class="media-inline-thumbs" data-field-key="treatment.photo">${record._media.map(m =>
-            `<img src="${m.thumbnail}" alt="${escapeHtml(m.fileName)}" onclick="openMediaLightbox('${m.id}', 'saved')" class="media-inline-thumb">`
+            savedMediaImgHtml(m, 'media-inline-thumb')
         ).join('')}</div>`
         : '';
 
-    return `<div class="recent-record-card" data-record-id="${record.id}">
+    const rid = escapeHtml(record.id);
+    return `<div class="recent-record-card" data-record-id="${rid}">
         <div class="record-header">
             <span class="record-date">${formatDateTime(record.visitedAt)}</span>
             ${menuHtml}
             <div class="record-actions">
-                <button class="btn btn-sm btn-secondary" onclick="openRecordDetail('${record.id}')">詳細</button>
-                <button class="btn btn-sm btn-primary" onclick="openEditRecord('${record.id}')">編集</button>
-                <button class="btn btn-sm btn-danger" onclick="deleteRecord('${record.id}')">削除</button>
+                <button class="btn btn-sm btn-secondary" data-action="record-detail" data-record-id="${rid}">詳細</button>
+                <button class="btn btn-sm btn-primary" data-action="record-edit" data-record-id="${rid}">編集</button>
+                <button class="btn btn-sm btn-danger" data-action="record-delete" data-record-id="${rid}">削除</button>
             </div>
         </div>
         <div class="record-condition">${conditionHtml}</div>
@@ -1404,7 +1465,7 @@ async function openRecordDetail(recordId) {
     let html = '<div class="detail-content">';
     html += detailRow('施術日時', formatDateTime(record.visitedAt));
     html += detailRow('メニュー', record.treatmentMenu || '', 'treatment.menu');
-    html += detailRow('施術時間', record.duration ? `${record.duration}分` : '', 'treatment.duration');
+    html += detailRow('施術時間', toIntText(record.duration) ? `${toIntText(record.duration)}分` : '', 'treatment.duration');
     html += detailRow('主訴', record.chiefComplaint || '', 'treatment.chief');
     html += detailRow('所見', record.bodyFindings || '', 'treatment.findings');
     html += detailRow('施術内容', record.treatmentContent || '', 'treatment.content');
@@ -1412,16 +1473,16 @@ async function openRecordDetail(recordId) {
 
     // 体調レベル
     let conditionHtml = '';
-    if (bc.painLevel != null && bc.painLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-pain">痛み ${bc.painLevel}/10</span>`;
+    if (toIntText(bc.painLevel) && Number(bc.painLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-pain">痛み ${toIntText(bc.painLevel)}/10</span>`;
     }
-    if (bc.stiffnessLevel != null && bc.stiffnessLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-stiffness">凝り ${bc.stiffnessLevel}/10</span>`;
+    if (toIntText(bc.stiffnessLevel) && Number(bc.stiffnessLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-stiffness">凝り ${toIntText(bc.stiffnessLevel)}/10</span>`;
     }
-    if (bc.fatigueLevel != null && bc.fatigueLevel > 0) {
-        conditionHtml += `<span class="condition-tag condition-fatigue">疲労 ${bc.fatigueLevel}/10</span>`;
+    if (toIntText(bc.fatigueLevel) && Number(bc.fatigueLevel) > 0) {
+        conditionHtml += `<span class="condition-tag condition-fatigue">疲労 ${toIntText(bc.fatigueLevel)}/10</span>`;
     }
-    if (bc.areas && bc.areas.length > 0) {
+    if (Array.isArray(bc.areas) && bc.areas.length > 0) {
         conditionHtml += `<span class="condition-tag condition-areas">${bc.areas.map(a => escapeHtml(a)).join('・')}</span>`;
     }
     if (bc.notes) {
@@ -1439,7 +1500,7 @@ async function openRecordDetail(recordId) {
         html += `<div class="detail-row" data-field-key="treatment.photo">
             <dt>${escapeHtml('写真')}</dt>
             <dd><div class="media-inline-thumbs">${media.map(m =>
-                `<img src="${m.thumbnail}" alt="${escapeHtml(m.fileName)}" onclick="openMediaLightbox('${m.id}', 'saved')" class="media-inline-thumb">`
+                savedMediaImgHtml(m, 'media-inline-thumb')
             ).join('')}</div></dd>
         </div>`;
     }
@@ -1745,28 +1806,30 @@ function renderTimelineEntry(entry) {
 
     if (entry.type === 'treatment_record') {
         const r = entry.data;
-        const chiefSummary = r.chiefComplaint
-            ? escapeHtml(r.chiefComplaint.substring(0, 50)) + (r.chiefComplaint.length > 50 ? '...' : '')
+        const chief = typeof r.chiefComplaint === 'string' ? r.chiefComplaint : '';
+        const chiefSummary = chief
+            ? escapeHtml(chief.substring(0, 50)) + (chief.length > 50 ? '...' : '')
             : '';
 
         const bc = r.bodyCondition || {};
         let conditionParts = [];
-        if (bc.painLevel > 0) conditionParts.push(`痛み:${bc.painLevel}`);
-        if (bc.stiffnessLevel > 0) conditionParts.push(`凝り:${bc.stiffnessLevel}`);
-        if (bc.fatigueLevel > 0) conditionParts.push(`疲労:${bc.fatigueLevel}`);
+        if (Number(bc.painLevel) > 0) conditionParts.push(`痛み:${toIntText(bc.painLevel)}`);
+        if (Number(bc.stiffnessLevel) > 0) conditionParts.push(`凝り:${toIntText(bc.stiffnessLevel)}`);
+        if (Number(bc.fatigueLevel) > 0) conditionParts.push(`疲労:${toIntText(bc.fatigueLevel)}`);
         const conditionSummary = conditionParts.length > 0 ? conditionParts.join(' / ') : '';
 
         const menuBadge = r.treatmentMenu
-            ? `<span class="menu-badge">${escapeHtml(r.treatmentMenu)}${r.duration ? ` (${r.duration}分)` : ''}</span>`
+            ? `<span class="menu-badge">${escapeHtml(r.treatmentMenu)}${toIntText(r.duration) ? ` (${toIntText(r.duration)}分)` : ''}</span>`
             : '';
 
         const recordMediaHtml = (r._media && r._media.length > 0)
             ? `<div class="media-inline-thumbs" data-field-key="treatment.photo">${r._media.map(m =>
-                `<img src="${m.thumbnail}" alt="${escapeHtml(m.fileName)}" onclick="event.stopPropagation(); openMediaLightbox('${m.id}', 'saved')" class="media-inline-thumb">`
+                savedMediaImgHtml(m, 'media-inline-thumb')
             ).join('')}</div>`
             : '';
 
-        return `<div class="timeline-entry timeline-treatment" data-id="${r.id}" onclick="handleTimelineClick(this, event)">
+        const rid = escapeHtml(r.id);
+        return `<div class="timeline-entry timeline-treatment" data-id="${rid}" data-action="timeline-toggle">
             <div class="timeline-entry-header">
                 <span class="timeline-date">${dateStr}</span>
                 <span class="timeline-type-label">施術記録</span>
@@ -1775,12 +1838,12 @@ function renderTimelineEntry(entry) {
             <div class="timeline-entry-body">
                 ${chiefSummary ? `<div class="timeline-chief"><strong>主訴:</strong> ${chiefSummary}</div>` : ''}
                 ${conditionSummary ? `<div class="timeline-condition">${escapeHtml(conditionSummary)}</div>` : ''}
-                ${r.treatmentContent ? `<div class="timeline-treatment-content"><strong>施術:</strong> ${escapeHtml(r.treatmentContent.substring(0, 80))}</div>` : ''}
+                ${typeof r.treatmentContent === 'string' && r.treatmentContent ? `<div class="timeline-treatment-content"><strong>施術:</strong> ${escapeHtml(r.treatmentContent.substring(0, 80))}</div>` : ''}
                 ${recordMediaHtml}
                 <div class="timeline-actions">
-                    <button class="btn btn-sm btn-secondary" onclick="event.stopPropagation(); openRecordDetail('${r.id}')">詳細</button>
-                    <button class="btn btn-sm btn-primary" onclick="event.stopPropagation(); openEditRecord('${r.id}')">編集</button>
-                    <button class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteRecord('${r.id}')">削除</button>
+                    <button class="btn btn-sm btn-secondary" data-action="record-detail" data-record-id="${rid}">詳細</button>
+                    <button class="btn btn-sm btn-primary" data-action="record-edit" data-record-id="${rid}">編集</button>
+                    <button class="btn btn-sm btn-danger" data-action="record-delete" data-record-id="${rid}">削除</button>
                 </div>
             </div>
         </div>`;
@@ -1799,7 +1862,7 @@ function renderTimelinePagination(totalPages) {
     }
 
     let html = '';
-    html += `<button class="btn btn-sm" ${historyPage <= 1 ? 'disabled' : ''} onclick="historyPage = ${historyPage - 1}; loadHistory();">&laquo;</button>`;
+    html += `<button class="btn btn-sm" ${historyPage <= 1 ? 'disabled' : ''} data-action="history-page" data-page="${historyPage - 1}">&laquo;</button>`;
 
     const maxButtons = 5;
     let startPage = Math.max(1, historyPage - Math.floor(maxButtons / 2));
@@ -1809,10 +1872,10 @@ function renderTimelinePagination(totalPages) {
     }
 
     for (let i = startPage; i <= endPage; i++) {
-        html += `<button class="btn btn-sm ${i === historyPage ? 'active' : ''}" onclick="historyPage = ${i}; loadHistory();">${i}</button>`;
+        html += `<button class="btn btn-sm ${i === historyPage ? 'active' : ''}" data-action="history-page" data-page="${i}">${i}</button>`;
     }
 
-    html += `<button class="btn btn-sm" ${historyPage >= totalPages ? 'disabled' : ''} onclick="historyPage = ${historyPage + 1}; loadHistory();">&raquo;</button>`;
+    html += `<button class="btn btn-sm" ${historyPage >= totalPages ? 'disabled' : ''} data-action="history-page" data-page="${historyPage + 1}">&raquo;</button>`;
 
     paginationEl.innerHTML = html;
 }
@@ -2346,14 +2409,15 @@ async function refreshTreatmentTab() {
 // ============================================================
 
 function applyDisplaySettings(settings) {
-    if (settings.fields) {
-        for (const [section, fields] of Object.entries(settings.fields)) {
-            for (const [fieldName, visible] of Object.entries(fields)) {
-                const key = `${section}.${fieldName}`;
-                document.querySelectorAll(`[data-field-key="${key}"]`).forEach(el => {
-                    el.classList.toggle('field-hidden', !visible);
-                });
-            }
+    // 保存値のキーをセレクタへ入れない。既知のキーだけを回す（不正なキーで querySelectorAll が落ちるため）
+    const saved = (settings && typeof settings.fields === 'object' && settings.fields) || {};
+    for (const section of Object.keys(DISPLAY_SETTING_FIELDS)) {
+        const sectionValues = (typeof saved[section] === 'object' && saved[section]) || {};
+        for (const fieldName of Object.keys(DISPLAY_SETTING_FIELDS[section])) {
+            const visible = sectionValues[fieldName] !== false;
+            document.querySelectorAll(`[data-field-key="${section}.${fieldName}"]`).forEach(el => {
+                el.classList.toggle('field-hidden', !visible);
+            });
         }
     }
 }
@@ -2431,15 +2495,26 @@ async function initApp() {
     initLevelSliders();
     initCustomerSearch();
     initHistoryControls();
+    // クリックは委譲で受ける（インラインの onclick は使わない）
+    document.addEventListener('click', handleActionClick);
 
     // Phase 1: 並列IDB読取（全て独立したDOM要素・IDBキーを操作）
-    await Promise.all([
-        initDisplaySettings(),
-        initImageSettings(),
-        initMenuSettings(),
-        refreshMenuDropdowns(),
-        loadCustomers(),
-    ]);
+    // 1つが失敗しても残りと設定タブ（エクスポート・全削除）は使えるようにする
+    const phase1 = [
+        ['表示設定', initDisplaySettings],
+        ['画像設定', initImageSettings],
+        ['施術メニュー', initMenuSettings],
+        ['メニュー一覧', refreshMenuDropdowns],
+        ['顧客一覧', loadCustomers]
+    ];
+    const results = await Promise.allSettled(phase1.map(([, fn]) => fn()));
+    results.forEach((r, i) => {
+        if (r.status === 'rejected') {
+            console.error(`[SMRM] 初期化に失敗: ${phase1[i][0]}`, r.reason);
+            showMessage(null, `${phase1[i][0]}の読み込みに失敗しました。設定タブからエクスポートや全データ削除はできます。`, 'error');
+        }
+    });
+
 
     // Phase 2: Phase 1の結果に依存する同期処理
     initMenuDropdownDurationSync('input-treatment-menu', 'input-duration');
