@@ -56,6 +56,12 @@ bash scripts/build-docs.sh        # マニュアル・プロモーションHTML�
 python3 scripts/md-to-pdf.py      # Markdown→PDF変換
 python3 scripts/md-to-html.py     # Markdown→HTML変換
 bash scripts/generate_version.sh  # バージョン情報生成（version.js）
+
+# マニュアル・紹介ページの画面写真（docs/images/01〜15）を撮り直す
+# アプリを起動した状態で、日本語フォントのある手元で実行（テスト用コンテナは文字が化ける）
+PUPPETEER_SKIP_DOWNLOAD=1 npm ci   # 初回のみ。ブラウザは手元の Chrome を使う
+node tools/take_screenshots.js     # ONLY=03,12 で番号を限定、SMRM_URL で撮影先を変更
+bash scripts/build-docs.sh         # 撮った写真を docs-images と manual.html へ反映
 ```
 
 ## コーディング規約
