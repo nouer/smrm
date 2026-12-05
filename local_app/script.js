@@ -2265,7 +2265,11 @@ function initScrollToTop() {
         const scrollTopBtn = document.getElementById('scroll-to-top-btn');
         if (scrollTopBtn) scrollTopBtn.addEventListener('click', scrollToTop);
         const appHeader = document.querySelector('.app-header');
-        if (appHeader) appHeader.addEventListener('click', scrollToTop);
+        if (appHeader) appHeader.addEventListener('click', (e) => {
+            // ヘッダー内のリンク（使い方）を押したときは先頭へ戻さない
+            if (e.target.closest('a')) return;
+            scrollToTop();
+        });
     } catch (e) {
         // ボタン初期化失敗時は無視
     }

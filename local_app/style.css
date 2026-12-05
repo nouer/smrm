@@ -63,6 +63,27 @@ body {
     margin-left: 30px;
 }
 
+.header-manual-link {
+    color: white;
+    font-size: 0.85em;
+    text-decoration: none;
+    padding: 4px 12px;
+    margin-top: 12px;  /* 右上の Build 表示と重ならないよう少し下げる */
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.header-manual-link:hover,
+.header-manual-link:focus-visible {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+a.btn {
+    text-decoration: none;
+}
+
 /* === 左上固定: ページ先頭へ戻るボタン === */
 .scroll-to-top-btn {
     position: fixed;

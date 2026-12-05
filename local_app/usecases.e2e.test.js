@@ -1170,9 +1170,11 @@ describe('ユースケースE2E: smrm', () => {
             await waitForToast('インポート完了', 240000);
             expect(await getErrorToasts()).toHaveLength(0);
 
-            // 進捗のトーストが残っていない
-            const progressCount = await page.$$eval('#toast-container .toast-progress', els => els.length);
-            expect(progressCount).toBe(0);
+            // 進捗のトーストが残らない（フェードアウト後に DOM から外れるまで待つ）
+            await page.waitForFunction(
+                () => document.querySelectorAll('#toast-container .toast-progress').length === 0,
+                { timeout: 2000 }
+            );
 
             // ボタンが押せる状態に戻っている
             const disabled = await page.$eval('#import-sample-btn', el => el.disabled);
@@ -1183,6 +1185,53 @@ describe('ユースケースE2E: smrm', () => {
             const cardCount = await page.$$eval('#customer-list .customer-card', cards => cards.length);
             expect(cardCount).toBeGreaterThanOrEqual(100);
         }, 300000);
+    });
+
+    // ============================================================
+    // UC7: ユーザーマニュアルへの導線
+    // ============================================================
+    describe('UC7: ユーザーマニュアルへの導線', () => {
+        const getLink = (selector) => page.$eval(selector, el => ({
+            href: el.getAttribute('href'),
+            target: el.getAttribute('target'),
+            rel: el.getAttribute('rel') || '',
+            text: el.textContent.trim(),
+            visible: !!(el.offsetWidth || el.offsetHeight)
+        }));
+
+        test('UC7-01: ヘッダーに「使い方」リンク（どのタブでも見える）', async () => {
+            for (const tab of ['customers', 'treatment', 'history', 'settings']) {
+                await clickTab(tab);
+                await new Promise(r => setTimeout(r, 200));
+                const link = await getLink('#header-manual-link');
+                expect(link.visible).toBe(true);
+                expect(link.href).toBe('/manual.html');
+                expect(link.target).toBe('_blank');
+                expect(link.rel).toContain('noopener');
+                expect(link.text).toContain('使い方');
+            }
+        });
+
+        test('UC7-02: 設定のアプリ情報に「ユーザーマニュアル」ボタン', async () => {
+            await clickTab('settings');
+            await new Promise(r => setTimeout(r, 300));
+            const link = await getLink('#settings-manual-link');
+            expect(link.visible).toBe(true);
+            expect(link.href).toBe('/manual.html');
+            expect(link.target).toBe('_blank');
+            expect(link.rel).toContain('noopener');
+            expect(link.text).toContain('ユーザーマニュアル');
+        });
+
+        test('UC7-03: リンク先のマニュアルが開ける', async () => {
+            const result = await page.evaluate(async () => {
+                const res = await fetch('/manual.html', { cache: 'no-store' });
+                const text = await res.text();
+                return { status: res.status, hasTitle: text.includes('ユーザーマニュアル') };
+            });
+            expect(result.status).toBe(200);
+            expect(result.hasTitle).toBe(true);
+        });
     });
 
     // ============================================================
