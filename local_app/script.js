@@ -2111,32 +2111,25 @@ function buildMergedMenus(existingMenus, data) {
  * 既存と同じ id はスキップする。それ以外の失敗はトランザクションごと取り消し、何も残さない。
  */
 async function importAllData(data, progress) {
-    const [customerKeys, recordKeys, mediaKeys, existingMenus] = await Promise.all([
-        getAllKeysFromStore(CUSTOMERS_STORE),
-        getAllKeysFromStore(TREATMENT_RECORDS_STORE),
-        getAllKeysFromStore(MEDIA_STORE),
-        loadTreatmentMenus()
-    ]);
-    const skipExisting = (items, keys) => {
-        const existing = new Set(keys);
-        return items.filter(item => !existing.has(item.id));
-    };
-    // 確認ダイアログを待つ間に別のタブで親が消えていないかを、書き込みの直前にもう一度確かめる
-    const customerIds = new Set([...customerKeys, ...data.customers.map(c => c.id)]);
-    const recordIds = new Set([...recordKeys, ...data.treatmentRecords.map(r => r.id)]);
-    const lostRecord = data.treatmentRecords.find(r => !customerIds.has(r.customerId));
-    const lostMedia = (data.media || []).find(m =>
-        !(m.parentType === 'customer' ? customerIds : recordIds).has(m.parentId));
-    if (lostRecord || lostMedia) {
-        throw new Error('取り込み先の顧客または施術記録が、確認の間に削除されました。もう一度インポートしてください');
-    }
-    const customers = skipExisting(data.customers, customerKeys);
-    const records = skipExisting(data.treatmentRecords, recordKeys);
-    const media = skipExisting(data.media || [], mediaKeys);
+    const existingMenus = await loadTreatmentMenus();
     const mergedMenus = buildMergedMenus(existingMenus, data);
     const menusChanged = JSON.stringify(mergedMenus) !== JSON.stringify(existingMenus);
+    // 記録のメニュー参照を、マージ後のメニューへ名前で付け替える。
+    // マージで id を振り直したメニューを、記録が古い id のまま指していると、編集の保存で別のメニューに書き換わる
+    const menuIdByName = new Map(mergedMenus.map(m => [m.name, m.id]));
+    const menuIds = new Set(mergedMenus.map(m => m.id));
+    const incomingRecords = data.treatmentRecords.map(r => {
+        if (r.treatmentMenu && menuIdByName.has(r.treatmentMenu)) {
+            return { ...r, treatmentMenuId: menuIdByName.get(r.treatmentMenu) };
+        }
+        if (r.treatmentMenuId && !menuIds.has(r.treatmentMenuId)) {
+            return { ...r, treatmentMenuId: null };
+        }
+        return r;
+    });
+    const incomingMedia = data.media || [];
 
-    const totalItems = customers.length + records.length + media.length;
+    const totalItems = data.customers.length + incomingRecords.length + incomingMedia.length;
     let processedItems = 0;
     const updateProgress = (label) => {
         const pct = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
@@ -2148,28 +2141,57 @@ async function importAllData(data, progress) {
     };
 
     updateProgress('インポート準備中...');
-    await runWriteTx([CUSTOMERS_STORE, TREATMENT_RECORDS_STORE, MEDIA_STORE, APP_SETTINGS_STORE], (tx) => {
-        const addAll = (storeName, items) => {
-            const store = tx.objectStore(storeName);
-            for (const item of items) {
-                store.add(item).onsuccess = onWritten;
+    const counts = { customers: 0, records: 0, media: 0 };
+    let abortReason = null;
+    try {
+        await runWriteTx([CUSTOMERS_STORE, TREATMENT_RECORDS_STORE, MEDIA_STORE, APP_SETTINGS_STORE], (tx) => {
+            // 既存の id は、書き込みと同じトランザクションの中で読む。
+            // 確認ダイアログを待つ間に別のタブで親が消えていても、孤立したデータを残さない
+            const keyRequests = [CUSTOMERS_STORE, TREATMENT_RECORDS_STORE, MEDIA_STORE]
+                .map(name => tx.objectStore(name).getAllKeys());
+            let pending = keyRequests.length;
+            const writeAll = () => {
+                const [customerKeys, recordKeys, mediaKeys] = keyRequests.map(r => new Set(r.result));
+                const customerIds = new Set([...customerKeys, ...data.customers.map(c => c.id)]);
+                const recordIds = new Set([...recordKeys, ...incomingRecords.map(r => r.id)]);
+                const lostRecord = incomingRecords.find(r => !customerIds.has(r.customerId));
+                const lostMedia = incomingMedia.find(m =>
+                    !(m.parentType === 'customer' ? customerIds : recordIds).has(m.parentId));
+                if (lostRecord || lostMedia) {
+                    abortReason = new Error('取り込み先の顧客または施術記録が、確認の間に削除されました。もう一度インポートしてください');
+                    tx.abort();
+                    return;
+                }
+                const addNew = (storeName, items, existing, key) => {
+                    const store = tx.objectStore(storeName);
+                    for (const item of items) {
+                        if (existing.has(item.id)) continue;   // 既存と同じ id はスキップ
+                        store.add(item).onsuccess = onWritten;
+                        counts[key]++;
+                    }
+                };
+                addNew(CUSTOMERS_STORE, data.customers, customerKeys, 'customers');
+                addNew(TREATMENT_RECORDS_STORE, incomingRecords, recordKeys, 'records');
+                addNew(MEDIA_STORE, incomingMedia, mediaKeys, 'media');
+                const settingsStore = tx.objectStore(APP_SETTINGS_STORE);
+                if (menusChanged) settingsStore.put({ id: 'treatment_menus', menus: mergedMenus });
+                if (data.displaySettings) settingsStore.put(data.displaySettings);
+                if (data.imageSettings) settingsStore.put(data.imageSettings);
+            };
+            for (const req of keyRequests) {
+                req.onsuccess = () => { if (--pending === 0) writeAll(); };
             }
-        };
-        addAll(CUSTOMERS_STORE, customers);
-        addAll(TREATMENT_RECORDS_STORE, records);
-        addAll(MEDIA_STORE, media);
-        const settingsStore = tx.objectStore(APP_SETTINGS_STORE);
-        if (menusChanged) settingsStore.put({ id: 'treatment_menus', menus: mergedMenus });
-        if (data.displaySettings) settingsStore.put(data.displaySettings);
-        if (data.imageSettings) settingsStore.put(data.imageSettings);
-    });
+        });
+    } catch (error) {
+        throw abortReason || error;
+    }
 
     if (data.displaySettings) await initDisplaySettings();
     if (data.imageSettings) await initImageSettings();
     await initMenuSettings();
     await refreshMenuDropdowns();
 
-    return { importedCustomers: customers.length, importedRecords: records.length, importedMedia: media.length };
+    return { importedCustomers: counts.customers, importedRecords: counts.records, importedMedia: counts.media };
 }
 
 async function importData(event) {

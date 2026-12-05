@@ -520,6 +520,31 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(left).toEqual({ records: 0, media: 0 });
     });
 
+    test('BUG-R2-1: 改名後に旧バックアップを取り込むと、記録は旧名のメニューを指す（編集で別メニューに書き換わらない）', async () => {
+        await openFreshPage();
+        await page.evaluate(() => new Promise((res, rej) => {
+            const r = indexedDB.open('smrm_db');
+            r.onsuccess = () => {
+                const tx = r.result.transaction('app_settings', 'readwrite');
+                tx.objectStore('app_settings').put({ id: 'treatment_menus', menus: [{ id: 'm1', name: '改名後', defaultDuration: 60, sortOrder: 0 }] });
+                tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+            };
+            r.onerror = () => rej(r.error);
+        }));
+        const base = validData();
+        await importJson({
+            ...base, media: [],
+            treatmentMenus: [{ id: 'm1', name: '改名前', defaultDuration: 60, sortOrder: 0 }],
+            treatmentRecords: [{ ...base.treatmentRecords[0], treatmentMenu: '改名前', treatmentMenuId: 'm1', duration: 60 }]
+        });
+        const result = await page.evaluate(async () => {
+            const menus = (await getFromStore('app_settings', 'treatment_menus')).menus;
+            const rec = await getFromStore('treatment_records', 'r-1');
+            return { names: menus.map(m => m.name).sort(), ids: new Set(menus.map(m => m.id)).size, pointsTo: (menus.find(m => m.id === rec.treatmentMenuId) || {}).name };
+        });
+        expect(result).toEqual({ names: ['改名前', '改名後'].sort(), ids: 2, pointsTo: '改名前' });
+    });
+
     test('BUG-B10: 全データ削除の後、選んでいた顧客のカルテが画面に残らない', async () => {
         await openFreshPage();
         await importJson(validData());
