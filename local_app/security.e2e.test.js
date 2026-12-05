@@ -535,14 +535,18 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await importJson({
             ...base, media: [],
             treatmentMenus: [{ id: 'm1', name: '改名前', defaultDuration: 60, sortOrder: 0 }],
-            treatmentRecords: [{ ...base.treatmentRecords[0], treatmentMenu: '改名前', treatmentMenuId: 'm1', duration: 60 }]
+            treatmentRecords: [
+                { ...base.treatmentRecords[0], treatmentMenu: '改名前', treatmentMenuId: 'm1', duration: 60 },
+                // メニュー名を持たず id だけを持つ記録（codex R3-1）
+                { ...base.treatmentRecords[0], id: 'r-2', treatmentMenuId: 'm1' }
+            ]
         });
         const result = await page.evaluate(async () => {
             const menus = (await getFromStore('app_settings', 'treatment_menus')).menus;
-            const rec = await getFromStore('treatment_records', 'r-1');
-            return { names: menus.map(m => m.name).sort(), ids: new Set(menus.map(m => m.id)).size, pointsTo: (menus.find(m => m.id === rec.treatmentMenuId) || {}).name };
+            const nameOf = async (id) => { const rec = await getFromStore('treatment_records', id); return (menus.find(m => m.id === rec.treatmentMenuId) || {}).name; };
+            return { names: menus.map(m => m.name).sort(), ids: new Set(menus.map(m => m.id)).size, r1: await nameOf('r-1'), r2: await nameOf('r-2') };
         });
-        expect(result).toEqual({ names: ['改名前', '改名後'].sort(), ids: 2, pointsTo: '改名前' });
+        expect(result).toEqual({ names: ['改名前', '改名後'].sort(), ids: 2, r1: '改名前', r2: '改名前' });
     });
 
     test('BUG-B10: 全データ削除の後、選んでいた顧客のカルテが画面に残らない', async () => {

@@ -2118,9 +2118,16 @@ async function importAllData(data, progress) {
     // マージで id を振り直したメニューを、記録が古い id のまま指していると、編集の保存で別のメニューに書き換わる
     const menuIdByName = new Map(mergedMenus.map(m => [m.name, m.id]));
     const menuIds = new Set(mergedMenus.map(m => m.id));
+    // 取り込むメニューの「ファイルでの id → マージ後の id」（名前のない記録はこれで付け替える）
+    const remappedMenuId = new Map((data.treatmentMenus || [])
+        .filter(m => menuIdByName.has(m.name) && menuIdByName.get(m.name) !== m.id)
+        .map(m => [m.id, menuIdByName.get(m.name)]));
     const incomingRecords = data.treatmentRecords.map(r => {
         if (r.treatmentMenu && menuIdByName.has(r.treatmentMenu)) {
             return { ...r, treatmentMenuId: menuIdByName.get(r.treatmentMenu) };
+        }
+        if (r.treatmentMenuId && remappedMenuId.has(r.treatmentMenuId)) {
+            return { ...r, treatmentMenuId: remappedMenuId.get(r.treatmentMenuId) };
         }
         if (r.treatmentMenuId && !menuIds.has(r.treatmentMenuId)) {
             return { ...r, treatmentMenuId: null };
