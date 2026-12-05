@@ -1840,23 +1840,64 @@ async function exportData() {
     }
 }
 
-async function performImport(data, msgElementId) {
+/**
+ * 進捗バー付きのトーストを出す。自動では消えないので、戻り値の dismiss() で必ず消すこと。
+ * （インライン表示欄はトースト統一で廃止済み。要素IDに依存しない）
+ */
+function showProgressToast() {
+    const container = document.getElementById('toast-container');
+    const toast = document.createElement('div');
+    toast.className = 'toast toast-progress';
+
+    const body = document.createElement('div');
+    body.className = 'toast-text';
+    const text = document.createElement('span');
+    text.className = 'progress-text';
+    const barContainer = document.createElement('div');
+    barContainer.className = 'progress-bar-container';
+    const bar = document.createElement('div');
+    bar.className = 'progress-bar-fill';
+    barContainer.appendChild(bar);
+    body.appendChild(text);
+    body.appendChild(barContainer);
+    toast.appendChild(body);
+
+    if (container) {
+        container.appendChild(toast);
+        requestAnimationFrame(() => toast.classList.add('show'));
+    }
+
+    return {
+        update(label, pct) {
+            text.textContent = label;
+            bar.style.width = pct + '%';
+        },
+        dismiss() {
+            dismissToast(toast);
+        }
+    };
+}
+
+async function performImport(data) {
+    const progress = showProgressToast();
+    try {
+        return await importAllData(data, progress);
+    } finally {
+        progress.dismiss();
+    }
+}
+
+async function importAllData(data, progress) {
     const cCount = data.customers.length;
     const rCount = data.treatmentRecords.length;
     const mCount = (data.media && Array.isArray(data.media)) ? data.media.length : 0;
 
     const totalItems = cCount + rCount + mCount;
     let processedItems = 0;
-    const msgEl = document.getElementById(msgElementId);
-    msgEl.innerHTML = '<span class="progress-text"></span><div class="progress-bar-container"><div class="progress-bar-fill"></div></div>';
-    msgEl.className = 'message show progress';
-    const progressText = msgEl.querySelector('.progress-text');
-    const progressBar = msgEl.querySelector('.progress-bar-fill');
 
     function updateProgress(label) {
         const pct = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
-        progressText.textContent = `${label}（${pct}%  ${processedItems.toLocaleString()} / ${totalItems.toLocaleString()}件）`;
-        progressBar.style.width = pct + '%';
+        progress.update(`${label}（${pct}%  ${processedItems.toLocaleString()} / ${totalItems.toLocaleString()}件）`, pct);
     }
 
     updateProgress('インポート準備中...');
@@ -1976,7 +2017,7 @@ async function importData(event) {
             return;
         }
 
-        const result = await performImport(data, 'data-message');
+        const result = await performImport(data);
 
         showMessage('data-message',
             `インポート完了: 顧客${result.importedCustomers}件、記録${result.importedRecords}件` +
@@ -2025,9 +2066,7 @@ async function importSampleData() {
 
     btn.disabled = true;
     try {
-        const msgEl = document.getElementById(msgId);
-        msgEl.textContent = 'サンプルデータをダウンロード中...';
-        msgEl.className = 'message show info';
+        showMessage(msgId, 'サンプルデータをダウンロード中...', 'info');
 
         const response = await fetch('/sample_data.json');
         if (!response.ok) {
@@ -2041,11 +2080,13 @@ async function importSampleData() {
             throw new Error(validation.error);
         }
 
-        const result = await performImport(data, msgId);
+        const result = await performImport(data);
 
-        msgEl.textContent = `インポート完了: 顧客${result.importedCustomers}件、記録${result.importedRecords}件` +
-            (result.importedMedia > 0 ? `、メディア${result.importedMedia}件` : '');
-        msgEl.className = 'message show success';
+        showMessage(msgId,
+            `インポート完了: 顧客${result.importedCustomers}件、記録${result.importedRecords}件` +
+            (result.importedMedia > 0 ? `、メディア${result.importedMedia}件` : ''),
+            'success'
+        );
 
         await renderCustomerList();
     } catch (error) {

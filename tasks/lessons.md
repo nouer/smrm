@@ -21,3 +21,10 @@
 - 新規HTML要素を追加した場合、JSからの参照箇所すべてで防御的コーディング（`if (el)` ガード）を行う
 - `initUpdateBanner()` の `if (el)` パターンを標準とする
 - Playwright/Puppeteer E2Eテストは常にクリーンブラウザで実行されるため、キャッシュ遷移バグは検出不能。手動検証が必要
+
+## テストで本番に無い要素を足して通さない
+
+- トースト統一（fab090e）で `#data-message`・`#sample-data-message` を HTML から消したが、`performImport()` と `importSampleData()` は直接その要素へ書き込んだままだった。ファイルインポートもサンプルインポートも、本番では TypeError で失敗していた
+- E2E（UC6-05）は消えた `#data-message` をテスト内で注入して通していたため、不具合を隠していた
+- テストは本番の HTML のまま動かす。要素が足りずにテストが落ちたら、テストに要素を足すのではなく、アプリ側を直す
+- HTML の要素を消したら `grep -n "要素ID" local_app/script.js` で参照が残っていないかを確かめる

@@ -190,15 +190,20 @@ describe('ユースケースE2E: smrm', () => {
         );
     };
 
-    const waitForToast = async (substring) => {
+    const waitForToast = async (substring, timeout = 10000) => {
         await page.waitForFunction(
             (text) => {
                 const toasts = document.querySelectorAll('#toast-container .toast');
                 return Array.from(toasts).some(t => t.textContent.includes(text));
             },
-            { timeout: 10000 },
+            { timeout },
             substring
         );
+    };
+
+    /** 表示中のエラートーストの文言を返す（無ければ空配列） */
+    const getErrorToasts = async () => {
+        return page.$$eval('#toast-container .toast-error', els => els.map(e => e.textContent));
     };
 
     const waitForConfirmDialog = async () => {
@@ -1089,17 +1094,6 @@ describe('ユースケースE2E: smrm', () => {
         test('UC6-05: インポートでデータ復元', async () => {
             expect(exportedJsonData).toBeTruthy();
 
-            // performImport がプログレス表示に使う #data-message 要素を注入
-            // （トースト移行で HTML から削除されたが、performImport 内部で直接参照される）
-            await page.evaluate(() => {
-                if (!document.getElementById('data-message')) {
-                    const el = document.createElement('div');
-                    el.id = 'data-message';
-                    el.style.display = 'none';
-                    document.body.appendChild(el);
-                }
-            });
-
             // ファイルをtmpに書き出し
             const tmpFile = '/tmp/smrm_uc_e2e_import.json';
             fs.writeFileSync(tmpFile, exportedJsonData);
@@ -1112,8 +1106,9 @@ describe('ユースケースE2E: smrm', () => {
             // 確認ダイアログ → OK
             await confirmDialogOK();
 
-            // インポート完了を待機
+            // インポート完了を待機（本番のHTMLのまま。要素を足して通さない）
             await waitForToast('インポート完了');
+            expect(await getErrorToasts()).toHaveLength(0);
             await new Promise(r => setTimeout(r, 1000));
 
             // 山田花子復活
@@ -1163,6 +1158,31 @@ describe('ユースケースE2E: smrm', () => {
             const entryCount = await page.$$eval('#timeline-container .timeline-entry', entries => entries.length);
             expect(entryCount).toBeGreaterThanOrEqual(1);
         });
+
+        test('UC6-07: サンプルインポート（顧客100名・記録10,000件）', async () => {
+            await clickTab('settings');
+            await new Promise(r => setTimeout(r, 300));
+
+            await page.click('#import-sample-btn');
+            await confirmDialogOK();
+
+            // 10,000件の取り込みは時間がかかるので長めに待つ
+            await waitForToast('インポート完了', 240000);
+            expect(await getErrorToasts()).toHaveLength(0);
+
+            // 進捗のトーストが残っていない
+            const progressCount = await page.$$eval('#toast-container .toast-progress', els => els.length);
+            expect(progressCount).toBe(0);
+
+            // ボタンが押せる状態に戻っている
+            const disabled = await page.$eval('#import-sample-btn', el => el.disabled);
+            expect(disabled).toBe(false);
+
+            await clickTab('customers');
+            await new Promise(r => setTimeout(r, 1000));
+            const cardCount = await page.$$eval('#customer-list .customer-card', cards => cards.length);
+            expect(cardCount).toBeGreaterThanOrEqual(100);
+        }, 300000);
     });
 
     // ============================================================
