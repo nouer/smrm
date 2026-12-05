@@ -7,7 +7,8 @@ Usage:
 
 Requirements (pre-installed):
     - python3 with markdown-it-py
-    - chromium-browser (snap)
+    - Chromium または Google Chrome（CHROME_BIN で明示するか、
+      chromium-browser / chromium / google-chrome / google-chrome-stable の順に探す）
 
 Note: Snap Chromium cannot access /tmp. Temporary HTML is written
 next to the source markdown file to ensure accessibility.
@@ -15,11 +16,39 @@ next to the source markdown file to ensure accessibility.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+
+BROWSER_CANDIDATES = (
+    'chromium-browser',
+    'chromium',
+    'google-chrome',
+    'google-chrome-stable',
+)
+
+
+def find_browser() -> str:
+    """PDF化に使うブラウザの実行ファイルを返す。見つからなければ終了する。"""
+    explicit = os.environ.get('CHROME_BIN', '').strip()
+    if explicit:
+        found = shutil.which(explicit)
+        if found:
+            return found
+        print(f"Error: CHROME_BIN={explicit} が見つかりません", file=sys.stderr)
+        sys.exit(1)
+    for name in BROWSER_CANDIDATES:
+        found = shutil.which(name)
+        if found:
+            return found
+    print("Error: Chromium / Google Chrome が見つかりません（"
+          + " / ".join(BROWSER_CANDIDATES) + "）。CHROME_BIN で指定してください",
+          file=sys.stderr)
+    sys.exit(1)
+
 
 CSS_STYLES = """
 @page {
@@ -144,6 +173,8 @@ strong {
 
 img {
     max-width: 100%;
+    max-height: 245mm;  /* A4 の本文の高さに収める（縦長の画面写真が頁の下で切れないように） */
+    object-fit: contain;  /* 高さを詰めたときも縦横比を保つ（width 属性の指定は活かす） */
     height: auto;
     display: block;
     margin: 0.5em auto;
@@ -198,11 +229,15 @@ def markdown_to_pdf(md_file: str, pdf_file: str | None = None) -> str:
     tmp_html_path = md_path.parent / f'.{md_path.stem}_tmp.html'
     tmp_html_path.write_text(full_html, encoding='utf-8')
 
+    browser = find_browser()
+    # 前回の PDF が残っていても失敗を見逃さないよう、更新時刻で判定する
+    before_mtime = pdf_path.stat().st_mtime if pdf_path.exists() else None
+
     try:
-        # HTML → PDF via Chromium
+        # HTML → PDF via Chromium / Chrome
         result = subprocess.run(
             [
-                'chromium-browser',
+                browser,
                 '--headless',
                 '--disable-gpu',
                 '--no-sandbox',
@@ -215,8 +250,10 @@ def markdown_to_pdf(md_file: str, pdf_file: str | None = None) -> str:
             capture_output=True,
             text=True,
         )
-        if not pdf_path.exists():
-            print("Error: PDF生成に失敗しました", file=sys.stderr)
+        updated = pdf_path.exists() and pdf_path.stat().st_mtime != before_mtime
+        if result.returncode != 0 or not updated:
+            print(f"Error: PDF生成に失敗しました（{browser}・終了コード {result.returncode}）",
+                  file=sys.stderr)
             if result.stderr:
                 print(result.stderr, file=sys.stderr)
             sys.exit(1)
