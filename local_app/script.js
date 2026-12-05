@@ -82,26 +82,42 @@ function openDB() {
     });
 }
 
-async function addToStore(storeName, record) {
+/**
+ * 書き込みトランザクションを1つ開き、enqueue(tx) の中で同期的にリクエストを積む。
+ * 成功は tx.oncomplete、失敗は tx.onabort / tx.onerror で確定する（途中まで書かれた状態を残さない）。
+ * @param {string|string[]} storeNames
+ * @param {(tx: IDBTransaction) => *} enqueue - 戻り値はそのまま resolve される
+ */
+async function runWriteTx(storeNames, enqueue) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const request = store.add(record);
-        request.onsuccess = () => resolve(record.id);
-        request.onerror = (event) => reject(event.target.error);
+        let result;
+        let settled = false;
+        const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err || new Error('保存が中断されました'));
+        };
+        const tx = db.transaction(storeNames, 'readwrite');
+        tx.oncomplete = () => { settled = true; resolve(result); };
+        tx.onabort = () => fail(tx.error);
+        tx.onerror = (event) => fail(event.target.error);
+        try {
+            result = enqueue(tx);
+        } catch (error) {
+            try { tx.abort(); } catch (e) { /* 既に終わっている */ }
+            fail(error);
+        }
     });
 }
 
+async function addToStore(storeName, record) {
+    await runWriteTx(storeName, (tx) => { tx.objectStore(storeName).add(record); });
+    return record.id;
+}
+
 async function updateInStore(storeName, record) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const request = store.put(record);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
-    });
+    await runWriteTx(storeName, (tx) => { tx.objectStore(storeName).put(record); });
 }
 
 async function getFromStore(storeName, id) {
@@ -127,23 +143,19 @@ async function getAllFromStore(storeName) {
 }
 
 async function deleteFromStore(storeName, id) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const request = store.delete(id);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
-    });
+    await runWriteTx(storeName, (tx) => { tx.objectStore(storeName).delete(id); });
 }
 
 async function clearStore(storeName) {
+    await runWriteTx(storeName, (tx) => { tx.objectStore(storeName).clear(); });
+}
+
+async function getAllKeysFromStore(storeName) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const request = store.clear();
-        request.onsuccess = () => resolve();
+        const tx = db.transaction(storeName, 'readonly');
+        const request = tx.objectStore(storeName).getAllKeys();
+        request.onsuccess = (event) => resolve(event.target.result);
         request.onerror = (event) => reject(event.target.error);
     });
 }
@@ -448,8 +460,22 @@ let mediaStagingBuffers = {
     edit_treatment_record: []
 };
 
+// 編集中に×を押した保存済み写真。保存するまで DB から消さない（キャンセルで戻る）
+let mediaPendingDeletes = {
+    treatment_record: new Set(),
+    customer: new Set(),
+    edit_treatment_record: new Set()
+};
+
 function clearMediaStaging(parentType) {
     mediaStagingBuffers[parentType] = [];
+    mediaPendingDeletes[parentType] = new Set();
+}
+
+/** 保存済み（削除予定を除く）＋ステージ中の枚数 */
+function countAttachedMedia(parentType, containerEl) {
+    const saved = containerEl ? containerEl.querySelectorAll('.media-thumb-item[data-saved]').length : 0;
+    return saved + mediaStagingBuffers[parentType].length;
 }
 
 async function stageMediaFiles(files, parentType, containerEl) {
@@ -520,23 +546,26 @@ function renderSavedMedia(mediaItems, containerEl) {
     });
 }
 
-async function deleteSavedMedia(mediaId, btnEl) {
-    await deleteMedia(mediaId);
+function deleteSavedMedia(mediaId, btnEl) {
+    const area = btnEl.closest('.media-attach-area');
+    const key = area && area.dataset.stagingKey;
+    if (!key || !Object.prototype.hasOwnProperty.call(mediaPendingDeletes, key)) return;
+    mediaPendingDeletes[key].add(mediaId);
     const thumbItem = btnEl.closest('.media-thumb-item');
     if (thumbItem) thumbItem.remove();
 }
 
-async function commitStagedMedia(parentId, parentType, stagingKey) {
-    const key = stagingKey || parentType;
-    const items = mediaStagingBuffers[key];
-    for (const item of items) {
-        await saveMedia({
-            ...item,
-            parentId,
-            parentType
-        });
+/**
+ * 写真の削除予定と追加分を、呼び出し側のトランザクションへ積む（親の保存と同じトランザクションで確定させる）
+ */
+function enqueueMediaChanges(tx, parentId, parentType, stagingKey) {
+    const store = tx.objectStore(MEDIA_STORE);
+    for (const mediaId of mediaPendingDeletes[stagingKey]) {
+        store.delete(mediaId);
     }
-    clearMediaStaging(key);
+    for (const item of mediaStagingBuffers[stagingKey]) {
+        store.add({ ...item, parentId, parentType });
+    }
 }
 
 function openMediaLightbox(mediaId, source, parentType) {
@@ -574,6 +603,7 @@ function initMediaAttachArea(containerEl, parentType) {
     const fileInput = containerEl.querySelector('.media-file-input');
     const dropZone = containerEl.querySelector('.media-drop-zone');
     if (!fileInput || !dropZone) return;
+    containerEl.dataset.stagingKey = parentType;
 
     fileInput.addEventListener('change', async () => {
         if (fileInput.files.length > 0) {
@@ -1119,8 +1149,11 @@ async function saveCustomer(event) {
                 updatedAt: now
             };
 
-            await updateInStore('customers', updated);
-            await commitStagedMedia(editId, 'customer');
+            await runWriteTx([CUSTOMERS_STORE, MEDIA_STORE], (tx) => {
+                tx.objectStore(CUSTOMERS_STORE).put(updated);
+                enqueueMediaChanges(tx, editId, 'customer', 'customer');
+            });
+            clearMediaStaging('customer');
             showMessage('customer-form-message', '顧客情報を更新しました', 'success');
         } else {
             if (!customerCode) {
@@ -1139,8 +1172,11 @@ async function saveCustomer(event) {
                 updatedAt: now
             };
 
-            await addToStore('customers', newCustomer);
-            await commitStagedMedia(newCustomer.id, 'customer');
+            await runWriteTx([CUSTOMERS_STORE, MEDIA_STORE], (tx) => {
+                tx.objectStore(CUSTOMERS_STORE).add(newCustomer);
+                enqueueMediaChanges(tx, newCustomer.id, 'customer', 'customer');
+            });
+            clearMediaStaging('customer');
             showMessage('customer-form-message', '顧客を登録しました', 'success');
         }
 
@@ -1274,8 +1310,11 @@ async function saveRecord_handler() {
     };
 
     try {
-        await addToStore('treatment_records', record);
-        await commitStagedMedia(record.id, 'treatment_record');
+        await runWriteTx([TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
+            tx.objectStore(TREATMENT_RECORDS_STORE).add(record);
+            enqueueMediaChanges(tx, record.id, 'treatment_record', 'treatment_record');
+        });
+        clearMediaStaging('treatment_record');
         showMessage('record-message', '施術記録を保存しました', 'success');
         resetTreatmentForm();
         await loadRecentRecords();
@@ -1520,8 +1559,11 @@ async function saveEditRecord(event) {
     };
 
     try {
-        await updateInStore('treatment_records', updated);
-        await commitStagedMedia(id, 'treatment_record', 'edit_treatment_record');
+        await runWriteTx([TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
+            tx.objectStore(TREATMENT_RECORDS_STORE).put(updated);
+            enqueueMediaChanges(tx, id, 'treatment_record', 'edit_treatment_record');
+        });
+        clearMediaStaging('edit_treatment_record');
         document.getElementById('edit-record-overlay').classList.remove('show');
         await loadRecentRecords();
         await loadHistory();
@@ -1887,78 +1929,28 @@ async function performImport(data) {
     }
 }
 
-async function importAllData(data, progress) {
-    const cCount = data.customers.length;
-    const rCount = data.treatmentRecords.length;
-    const mCount = (data.media && Array.isArray(data.media)) ? data.media.length : 0;
+/**
+ * DB にある顧客・記録の id を添えてインポートデータを全件検証する
+ * @returns {Promise<{valid: boolean, error?: string, data?: object}>}
+ */
+async function validateImportAgainstDb(raw) {
+    const [customerIds, recordIds] = await Promise.all([
+        getAllKeysFromStore(CUSTOMERS_STORE),
+        getAllKeysFromStore(TREATMENT_RECORDS_STORE)
+    ]);
+    return validateImportData(raw, { existingCustomerIds: customerIds, existingRecordIds: recordIds });
+}
 
-    const totalItems = cCount + rCount + mCount;
-    let processedItems = 0;
-
-    function updateProgress(label) {
-        const pct = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
-        progress.update(`${label}（${pct}%  ${processedItems.toLocaleString()} / ${totalItems.toLocaleString()}件）`, pct);
-    }
-
-    updateProgress('インポート準備中...');
-
-    const existingCustomers = await getAllCustomers();
-    const existingCustomerIds = new Set(existingCustomers.map(c => c.id));
-
-    let importedCustomers = 0;
-    for (const c of data.customers) {
-        if (!c.id) { processedItems++; continue; }
-        if (existingCustomerIds.has(c.id)) { processedItems++; continue; }
-        await addCustomer(c);
-        importedCustomers++;
-        processedItems++;
-        if (processedItems % 10 === 0) updateProgress('顧客データをインポート中...');
-    }
-    updateProgress('顧客データ完了、記録をインポート中...');
-
-    let importedRecords = 0;
-    for (const r of data.treatmentRecords) {
-        if (!r.id) { processedItems++; continue; }
-        try {
-            const existing = await getRecord(r.id);
-            if (existing) { processedItems++; continue; }
-        } catch (e) { /* not found */ }
-        await addRecord(r);
-        importedRecords++;
-        processedItems++;
-        if (processedItems % 50 === 0) updateProgress('記録をインポート中...');
-    }
-
-    let importedMedia = 0;
-    if (data.media && Array.isArray(data.media)) {
-        updateProgress('メディアをインポート中...');
-        for (const m of data.media) {
-            if (!m.id) { processedItems++; continue; }
-            try {
-                await addToStore('media', m);
-                importedMedia++;
-            } catch (e) {
-                // 重複IDはスキップ
-            }
-            processedItems++;
-            if (processedItems % 10 === 0) updateProgress('メディアをインポート中...');
-        }
-    }
-
-    // メニューのマージ
-    const existingMenus = await loadTreatmentMenus();
-    let mergedMenus = existingMenus;
-    if (data.treatmentMenus && Array.isArray(data.treatmentMenus)) {
-        mergedMenus = mergeMenusByName(mergedMenus, data.treatmentMenus);
-    }
-    // 施術記録内の未知メニュー名を自動追加
-    const knownMenuNames = new Set(mergedMenus.map(m => m.name));
+/** 既存メニューへ取り込むメニューと、記録にだけ出てくるメニュー名を足す（既存の配列は変更しない） */
+function buildMergedMenus(existingMenus, data) {
+    const merged = mergeMenusByName(existingMenus.map(m => ({ ...m })), data.treatmentMenus || []);
+    const knownMenuNames = new Set(merged.map(m => m.name));
     for (const r of data.treatmentRecords) {
         if (r.treatmentMenu && !knownMenuNames.has(r.treatmentMenu)) {
-            const maxSort = mergedMenus.length > 0
-                ? Math.max(...mergedMenus.map(m => typeof m.sortOrder === 'number' ? m.sortOrder : -1))
+            const maxSort = merged.length > 0
+                ? Math.max(...merged.map(m => typeof m.sortOrder === 'number' ? m.sortOrder : -1))
                 : -1;
-            mergedMenus.push({
+            merged.push({
                 id: generateUUID(),
                 name: r.treatmentMenu,
                 defaultDuration: r.duration || null,
@@ -1967,42 +1959,92 @@ async function importAllData(data, progress) {
             knownMenuNames.add(r.treatmentMenu);
         }
     }
-    if (mergedMenus.length !== existingMenus.length || JSON.stringify(mergedMenus) !== JSON.stringify(existingMenus)) {
-        await saveTreatmentMenus(mergedMenus);
-    }
+    return merged;
+}
 
-    if (data.displaySettings) {
-        await saveDisplaySettings(data.displaySettings);
-        await initDisplaySettings();
-    }
+/**
+ * 検証済み（validateImportData の data）のデータを、1つのトランザクションで全ストアへ書き込む。
+ * 既存と同じ id はスキップする。それ以外の失敗はトランザクションごと取り消し、何も残さない。
+ */
+async function importAllData(data, progress) {
+    const [customerKeys, recordKeys, mediaKeys, existingMenus] = await Promise.all([
+        getAllKeysFromStore(CUSTOMERS_STORE),
+        getAllKeysFromStore(TREATMENT_RECORDS_STORE),
+        getAllKeysFromStore(MEDIA_STORE),
+        loadTreatmentMenus()
+    ]);
+    const skipExisting = (items, keys) => {
+        const existing = new Set(keys);
+        return items.filter(item => !existing.has(item.id));
+    };
+    const customers = skipExisting(data.customers, customerKeys);
+    const records = skipExisting(data.treatmentRecords, recordKeys);
+    const media = skipExisting(data.media || [], mediaKeys);
+    const mergedMenus = buildMergedMenus(existingMenus, data);
+    const menusChanged = JSON.stringify(mergedMenus) !== JSON.stringify(existingMenus);
 
-    if (data.imageSettings) {
-        await saveImageSettings(data.imageSettings);
-        await initImageSettings();
-    }
+    const totalItems = customers.length + records.length + media.length;
+    let processedItems = 0;
+    const updateProgress = (label) => {
+        const pct = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
+        progress.update(`${label}（${pct}%  ${processedItems.toLocaleString()} / ${totalItems.toLocaleString()}件）`, pct);
+    };
+    const onWritten = () => {
+        processedItems++;
+        if (processedItems % 200 === 0 || processedItems === totalItems) updateProgress('インポート中...');
+    };
 
+    updateProgress('インポート準備中...');
+    await runWriteTx([CUSTOMERS_STORE, TREATMENT_RECORDS_STORE, MEDIA_STORE, APP_SETTINGS_STORE], (tx) => {
+        const addAll = (storeName, items) => {
+            const store = tx.objectStore(storeName);
+            for (const item of items) {
+                store.add(item).onsuccess = onWritten;
+            }
+        };
+        addAll(CUSTOMERS_STORE, customers);
+        addAll(TREATMENT_RECORDS_STORE, records);
+        addAll(MEDIA_STORE, media);
+        const settingsStore = tx.objectStore(APP_SETTINGS_STORE);
+        if (menusChanged) settingsStore.put({ id: 'treatment_menus', menus: mergedMenus });
+        if (data.displaySettings) settingsStore.put(data.displaySettings);
+        if (data.imageSettings) settingsStore.put(data.imageSettings);
+    });
+
+    if (data.displaySettings) await initDisplaySettings();
+    if (data.imageSettings) await initImageSettings();
     await initMenuSettings();
     await refreshMenuDropdowns();
 
-    return { importedCustomers, importedRecords, importedMedia };
+    return { importedCustomers: customers.length, importedRecords: records.length, importedMedia: media.length };
 }
 
 async function importData(event) {
-    const file = event.target.files[0];
+    const input = event.target;
+    const file = input.files[0];
     if (!file) return;
 
     try {
-        const text = await file.text();
-        const data = JSON.parse(text);
+        const sizeError = checkImportFileSize(file.size);
+        if (sizeError) throw new Error(sizeError);
 
-        const validation = validateImportData(data);
+        const text = await file.text();
+        let raw;
+        try {
+            raw = JSON.parse(text);
+        } catch (e) {
+            throw new Error('JSONとして読めません');
+        }
+
+        const validation = await validateImportAgainstDb(raw);
         if (!validation.valid) {
             throw new Error(validation.error);
         }
+        const data = validation.data;
 
         const cCount = data.customers.length;
         const rCount = data.treatmentRecords.length;
-        const mCount = (data.media && Array.isArray(data.media)) ? data.media.length : 0;
+        const mCount = data.media.length;
 
         const confirmed = await showConfirm(
             'データのインポート',
@@ -2013,7 +2055,7 @@ async function importData(event) {
             'btn-primary'
         );
         if (!confirmed) {
-            event.target.value = '';
+            input.value = '';
             return;
         }
 
@@ -2027,10 +2069,11 @@ async function importData(event) {
 
         await renderCustomerList();
     } catch (error) {
-        showMessage('data-message', 'インポートに失敗しました: ' + error.message, 'error');
+        console.error('[SMRM] import failed:', error);
+        showMessage('data-message', 'インポートに失敗しました（何も取り込んでいません）:\n' + error.message, 'error');
     }
 
-    event.target.value = '';
+    input.value = '';
 }
 
 function updateSampleImportAvailability() {
@@ -2073,14 +2116,14 @@ async function importSampleData() {
             throw new Error(`ダウンロードに失敗しました (HTTP ${response.status})`);
         }
 
-        const data = await response.json();
+        const raw = await response.json();
 
-        const validation = validateImportData(data);
+        const validation = await validateImportAgainstDb(raw);
         if (!validation.valid) {
             throw new Error(validation.error);
         }
 
-        const result = await performImport(data);
+        const result = await performImport(validation.data);
 
         showMessage(msgId,
             `インポート完了: 顧客${result.importedCustomers}件、記録${result.importedRecords}件` +

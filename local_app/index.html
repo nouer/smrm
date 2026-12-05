@@ -192,13 +192,13 @@
                 </div>
                 <div class="form-group">
                     <label>体調メモ</label>
-                    <textarea id="input-condition-notes" rows="2" placeholder="その他体調に関するメモ" autocomplete="off"></textarea>
+                    <textarea id="input-condition-notes" maxlength="2000" rows="2" placeholder="その他体調に関するメモ" autocomplete="off"></textarea>
                 </div>
             </div>
             <!-- 写真添付 -->
             <div class="card" data-field-key="treatment.photo">
                 <h3>写真添付</h3>
-                <div class="media-attach-area" id="record-media-area" data-message-id="record-message">
+                <div class="media-attach-area" id="record-media-area" data-staging-key="treatment_record" data-message-id="record-message">
                     <div class="media-drop-zone">
                         <p>ここに画像をドラッグ&ドロップ、または</p>
                         <label class="btn btn-sm btn-secondary media-select-btn">
@@ -371,17 +371,17 @@
                 <div class="form-row">
                     <div class="form-group" data-field-key="customer.code">
                         <label>顧客コード</label>
-                        <input type="text" id="input-customer-code" placeholder="自動採番" autocomplete="off">
+                        <input type="text" id="input-customer-code" maxlength="100" placeholder="自動採番" autocomplete="off">
                     </div>
                     <div class="form-group">
                         <label>氏名 *</label>
-                        <input type="text" id="input-customer-name" placeholder="山田 花子" required autocomplete="off">
+                        <input type="text" id="input-customer-name" maxlength="100" placeholder="山田 花子" required autocomplete="off">
                     </div>
                 </div>
                 <div class="form-row">
                     <div class="form-group" data-field-key="customer.kana">
                         <label>ふりがな</label>
-                        <input type="text" id="input-customer-kana" placeholder="やまだ はなこ" autocomplete="off">
+                        <input type="text" id="input-customer-kana" maxlength="100" placeholder="やまだ はなこ" autocomplete="off">
                     </div>
                     <div class="form-group">
                         <label>生年月日</label>
@@ -400,31 +400,31 @@
                     </div>
                     <div class="form-group" data-field-key="customer.phone">
                         <label>電話番号</label>
-                        <input type="tel" id="input-customer-phone" placeholder="090-1234-5678" autocomplete="off">
+                        <input type="tel" id="input-customer-phone" maxlength="100" placeholder="090-1234-5678" autocomplete="off">
                     </div>
                 </div>
                 <div class="form-row">
                     <div class="form-group" data-field-key="customer.email">
                         <label>メールアドレス</label>
-                        <input type="email" id="input-customer-email" placeholder="example@mail.com" autocomplete="off">
+                        <input type="email" id="input-customer-email" maxlength="254" placeholder="example@mail.com" autocomplete="off">
                     </div>
                     <div class="form-group" data-field-key="customer.occupation">
                         <label>職業</label>
-                        <input type="text" id="input-customer-occupation" placeholder="会社員" autocomplete="off">
+                        <input type="text" id="input-customer-occupation" maxlength="100" placeholder="会社員" autocomplete="off">
                     </div>
                 </div>
                 <div class="form-group" data-field-key="customer.address">
                     <label>住所</label>
-                    <input type="text" id="input-customer-address" placeholder="東京都渋谷区..." autocomplete="off">
+                    <input type="text" id="input-customer-address" maxlength="1000" placeholder="東京都渋谷区..." autocomplete="off">
                 </div>
                 <div class="form-row">
                     <div class="form-group">
                         <label>紹介元</label>
-                        <input type="text" id="input-customer-referral" placeholder="例: ホットペッパー、紹介" autocomplete="off">
+                        <input type="text" id="input-customer-referral" maxlength="1000" placeholder="例: ホットペッパー、紹介" autocomplete="off">
                     </div>
                     <div class="form-group">
                         <label>利用動機</label>
-                        <input type="text" id="input-customer-motivation" placeholder="例: 肩こりがひどい" autocomplete="off">
+                        <input type="text" id="input-customer-motivation" maxlength="1000" placeholder="例: 肩こりがひどい" autocomplete="off">
                     </div>
                 </div>
                 <div class="form-row">
@@ -434,12 +434,12 @@
                     </div>
                     <div class="form-group" data-field-key="customer.practitioner">
                         <label>担当施術者</label>
-                        <input type="text" id="input-customer-practitioner" placeholder="田中" autocomplete="off">
+                        <input type="text" id="input-customer-practitioner" maxlength="100" placeholder="田中" autocomplete="off">
                     </div>
                 </div>
                 <div class="form-group" data-field-key="customer.memo">
                     <label>備考</label>
-                    <textarea id="input-customer-memo" rows="2" placeholder="備考" autocomplete="off"></textarea>
+                    <textarea id="input-customer-memo" maxlength="10000" rows="2" placeholder="備考" autocomplete="off"></textarea>
                 </div>
                 <!-- アレルギー一覧 -->
                 <div class="form-section" data-field-key="customer.allergies">
@@ -456,7 +456,7 @@
                 <!-- 写真添付 -->
                 <div class="form-section" data-field-key="customer.photo">
                     <h4>写真添付</h4>
-                    <div class="media-attach-area" id="customer-media-area" data-message-id="customer-form-message">
+                    <div class="media-attach-area" id="customer-media-area" data-staging-key="customer" data-message-id="customer-form-message">
                         <div class="media-drop-zone">
                             <p>画像を添付（ドラッグ&ドロップ可）</p>
                             <label class="btn btn-sm btn-secondary media-select-btn">
@@ -533,7 +533,7 @@
                 </div>
                 <div class="form-section">
                     <h4>写真添付</h4>
-                    <div class="media-attach-area" id="edit-record-media-area" data-message-id="record-message">
+                    <div class="media-attach-area" id="edit-record-media-area" data-staging-key="edit_treatment_record" data-message-id="record-message">
                         <div class="media-drop-zone">
                             <p>画像を添付（ドラッグ&ドロップ可）</p>
                             <label class="btn btn-sm btn-secondary media-select-btn">

@@ -1061,6 +1061,8 @@ a.btn {
 .toast-text {
     flex: 1;
     line-height: 1.4;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
 }
 
 .toast-close {
