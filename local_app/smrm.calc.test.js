@@ -15,7 +15,13 @@ const {
     formatDateTimeLocal,
     formatDate,
     escapeHtml,
-    resolveImagePreset
+    resolveImagePreset,
+    isValidDateString,
+    parseDateOnly,
+    validateDuration,
+    checkImportFileSize,
+    IMPORT_MAX_FILE_BYTES,
+    DISPLAY_SETTING_FIELDS
 } = require('./smrm.calc');
 
 // ============================================================
@@ -636,5 +642,314 @@ describe('resolveImagePreset - 画像圧縮プリセット', () => {
     test('UT-IP-005: undefinedはstandardにフォールバック', () => {
         const result = resolveImagePreset(undefined);
         expect(result).toEqual({ maxLongSide: 1200, jpegQuality: 0.80 });
+    });
+});
+
+// ============================================================
+// 1.11 インポートの全件検証（2026-12 改修）
+// ============================================================
+describe('validateImportData - 全件・全項目の検証', () => {
+    const IMG = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const baseCustomer = (over = {}) => ({
+        id: 'c-1', customerCode: 'C0001', name: '山田 花子', nameKana: 'やまだ はなこ',
+        birthDate: '1990-05-10', gender: 'female', phone: '090-1234-5678',
+        allergies: [{ allergen: '花粉', severity: 'mild', note: null }],
+        medicalHistory: [{ condition: '腰痛', note: null }],
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+        ...over
+    });
+    const baseRecord = (over = {}) => ({
+        id: 'r-1', customerId: 'c-1', visitedAt: '2026-01-02T03:04:05.000Z',
+        chiefComplaint: '肩こり', treatmentMenuId: 'm-1', treatmentMenu: '全身', duration: 60,
+        bodyCondition: { painLevel: 3, stiffnessLevel: null, fatigueLevel: 0, areas: ['首'], notes: '' },
+        createdAt: '2026-01-02T03:04:05.000Z', updatedAt: '2026-01-02T03:04:05.000Z',
+        ...over
+    });
+    const baseMedia = (over = {}) => ({
+        id: 'p-1', parentId: 'r-1', parentType: 'treatment_record', fileName: 'a.jpg',
+        mimeType: 'image/jpeg', dataUrl: IMG, thumbnail: IMG, memo: '',
+        createdAt: '2026-01-02T03:04:05.000Z', ...over
+    });
+    const data = (over = {}) => ({
+        appName: 'smrm', version: '1.0.0', exportedAt: '2026-01-03T00:00:00.000Z',
+        customers: [baseCustomer()], treatmentRecords: [baseRecord()], media: [baseMedia()],
+        treatmentMenus: [{ id: 'm-1', name: '全身', defaultDuration: 60, sortOrder: 0 }],
+        displaySettings: { id: 'display_settings', fields: { customer: { kana: false }, treatment: { duration: true } } },
+        imageSettings: { id: 'image_settings', preset: 'compact' },
+        ...over
+    });
+
+    test('UT-IMP-101: 正常な全項目データは有効で、正規化したデータを返す', () => {
+        const r = validateImportData(data());
+        expect(r.errors).toEqual([]);
+        expect(r.valid).toBe(true);
+        expect(r.data.customers[0].name).toBe('山田 花子');
+        expect(r.data.treatmentRecords[0].duration).toBe(60);
+        expect(r.data.media[0].thumbnail).toBe(IMG);
+        expect(r.data.displaySettings.fields.customer.kana).toBe(false);
+        expect(r.data.imageSettings.preset).toBe('compact');
+    });
+
+    test('UT-IMP-102: generateUUID の形の id を受け付ける', () => {
+        const id = generateUUID();
+        const r = validateImportData(data({
+            customers: [baseCustomer({ id })], treatmentRecords: [baseRecord({ customerId: id })]
+        }));
+        expect(r.valid).toBe(true);
+    });
+
+    test.each([
+        ['引用符を含む', "x');alert(1);//"],
+        ['山括弧を含む', 'c2"><img src=x>'],
+        ['空文字', ''],
+        ['65文字', 'a'.repeat(65)],
+        ['数値', 123],
+        ['オブジェクト', { a: 1 }]
+    ])('UT-IMP-103: 顧客 id が不正（%s）なら全体を拒否', (_label, id) => {
+        const r = validateImportData(data({ customers: [baseCustomer({ id })], treatmentRecords: [], media: [] }));
+        expect(r.valid).toBe(false);
+        expect(r.error).toMatch(/顧客の1件目（customers\[0\]）.*id/);
+    });
+
+    test('UT-IMP-104: 記録・写真・メニューの id も検証する', () => {
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ id: 'r"x' })], media: [] })).valid).toBe(false);
+        expect(validateImportData(data({ media: [baseMedia({ id: "m');x('" })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentMenus: [{ id: '<b>', name: 'a' }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-105: 同一ファイル内の id 重複を拒否', () => {
+        const r = validateImportData(data({ customers: [baseCustomer(), baseCustomer({ name: '別人' })] }));
+        expect(r.valid).toBe(false);
+        expect(r.error).toMatch(/customers\[1\].*重複/);
+    });
+
+    test('UT-IMP-106: 配列の要素が null・配列・文字列なら拒否', () => {
+        expect(validateImportData(data({ customers: [null], treatmentRecords: [], media: [] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [[]], media: [] })).valid).toBe(false);
+        expect(validateImportData(data({ media: ['x'] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-107: 文字列項目の型と長さを検証する', () => {
+        expect(validateImportData(data({ customers: [baseCustomer({ name: 12345 })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ name: 'あ'.repeat(101) })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ name: '' })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ memo: 'あ'.repeat(10001) })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ memo: 'あ'.repeat(10000) })] })).valid).toBe(true);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ chiefComplaint: 12345 })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ afterNotes: 'a'.repeat(2001) })] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-108: 未指定・null・空文字の任意項目は通す', () => {
+        const r = validateImportData(data({
+            customers: [{ id: 'c-1', name: '最小', gender: '', birthDate: '', nameKana: null }]
+        }));
+        expect(r.errors).toEqual([]);
+    });
+
+    test('UT-IMP-109: アレルギー・既往歴は配列で、要素は文字列か決まった形のオブジェクト', () => {
+        expect(validateImportData(data({ customers: [baseCustomer({ allergies: '文字列' })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ allergies: [123] })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ allergies: [{ allergen: '卵', severity: 'deadly' }] })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ medicalHistory: { condition: 'x' } })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ allergies: ['卵'], medicalHistory: ['腰痛'] })] })).valid).toBe(true);
+    });
+
+    test('UT-IMP-110: 施術時間・体調レベルは範囲内の整数', () => {
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ duration: 9999 })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ duration: -5 })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ duration: 1.5 })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ duration: '<img src=x>' })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ duration: null })] })).valid).toBe(true);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ bodyCondition: { painLevel: 11 } })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ bodyCondition: { areas: '首' } })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ bodyCondition: 'x' })] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-111: 日付は YYYY-MM-DD で実在する日付', () => {
+        expect(validateImportData(data({ customers: [baseCustomer({ birthDate: 'abc' })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ birthDate: '2026-02-30' })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ firstVisitDate: '2026/01/01' })] })).valid).toBe(false);
+        expect(validateImportData(data({ customers: [baseCustomer({ birthDate: '2024-02-29' })] })).valid).toBe(true);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ visitedAt: 'yesterday' })] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentRecords: [baseRecord({ visitedAt: undefined })] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-112: 性別・写真の親種別・画像設定は決まった値のみ', () => {
+        expect(validateImportData(data({ customers: [baseCustomer({ gender: 'unknown' })] })).valid).toBe(false);
+        expect(validateImportData(data({ media: [baseMedia({ parentType: 'x' })] })).valid).toBe(false);
+        expect(validateImportData(data({ imageSettings: { preset: '__proto__' } })).valid).toBe(false);
+    });
+
+    test('UT-IMP-113: 記録の customerId は既存かファイル内の顧客を指す', () => {
+        const orphan = data({ customers: [], media: [], treatmentRecords: [baseRecord({ customerId: 'nobody' })] });
+        expect(validateImportData(orphan).valid).toBe(false);
+        expect(validateImportData(orphan, { existingCustomerIds: ['nobody'] }).valid).toBe(true);
+    });
+
+    test('UT-IMP-114: 写真の親は種別に合った既存かファイル内の id', () => {
+        expect(validateImportData(data({ media: [baseMedia({ parentId: 'c-1' })] })).valid).toBe(false);
+        expect(validateImportData(data({ media: [baseMedia({ parentType: 'customer', parentId: 'c-1' })] })).valid).toBe(true);
+        expect(validateImportData(data({ media: [baseMedia({ parentId: 'old-r' })] }), { existingRecordIds: new Set(['old-r']) }).valid).toBe(true);
+    });
+
+    test.each([
+        ['外部URL', 'https://example.invalid/track.png'],
+        ['属性破り', 'x" onerror="alert(1)'],
+        ['javascript', 'javascript:alert(1)'],
+        ['html', 'data:text/html;base64,PHNjcmlwdD4='],
+        ['base64以外の文字', 'data:image/png;base64,AAA"><script>']
+    ])('UT-IMP-115: 写真の dataUrl・thumbnail は画像の data URL のみ（%s を拒否）', (_l, v) => {
+        expect(validateImportData(data({ media: [baseMedia({ thumbnail: v })] })).valid).toBe(false);
+        expect(validateImportData(data({ media: [baseMedia({ dataUrl: v })] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-116: png・gif・webp の data URL は通す', () => {
+        for (const t of ['png', 'gif', 'webp']) {
+            const v = `data:image/${t};base64,R0lGODlhAQABAAAAACw=`;
+            expect(validateImportData(data({ media: [baseMedia({ thumbnail: v, dataUrl: v })] })).valid).toBe(true);
+        }
+    });
+
+    test('UT-IMP-117: 表示設定は既知のキーと真偽値のみ', () => {
+        expect(validateImportData(data({ displaySettings: { fields: { 'customer"]': { code: true } } } })).valid).toBe(false);
+        expect(validateImportData(data({ displaySettings: { fields: { customer: { 'code"]': true } } } })).valid).toBe(false);
+        expect(validateImportData(data({ displaySettings: { fields: { customer: { code: 'yes' } } } })).valid).toBe(false);
+        expect(validateImportData(data({ displaySettings: { fields: 'x' } })).valid).toBe(false);
+        // 旧形式（tabs を持ち fields が空）は通し、未使用のキーは落とす
+        const r = validateImportData(data({ displaySettings: { id: 'display_settings', tabs: { a: 1 }, fields: {} } }));
+        expect(r.valid).toBe(true);
+        expect(r.data.displaySettings).toEqual({ id: 'display_settings', fields: {} });
+    });
+
+    test('UT-IMP-118: 施術メニューの名前と時間を検証する', () => {
+        expect(validateImportData(data({ treatmentMenus: [{ id: 'm-1', name: '' }] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentMenus: [{ id: 'm-1', name: 'a', defaultDuration: '"><img>' }] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentMenus: [{ id: 'm-1', name: 'a', defaultDuration: 481 }] })).valid).toBe(false);
+        expect(validateImportData(data({ treatmentMenus: [{ id: 'm-1', name: 'a' }, { id: 'm-1', name: 'b' }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-119: __proto__・constructor・prototype のキーは正規化で落とす', () => {
+        const raw = JSON.parse('{"appName":"smrm","customers":[{"id":"c4","name":"proto","__proto__":{"polluted":"yes"},"constructor":{"x":1}}],"treatmentRecords":[],"__proto__":{"polluted":"top"}}');
+        const r = validateImportData(raw);
+        expect(r.valid).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(r.data.customers[0], '__proto__')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(r.data.customers[0], 'constructor')).toBe(false);
+        expect(({}).polluted).toBeUndefined();
+    });
+
+    test('UT-IMP-120: エラーは先頭から最大5件で、配列・件数・項目が分かる', () => {
+        const customers = Array.from({ length: 8 }, (_, i) => baseCustomer({ id: `bad id ${i}` }));
+        const r = validateImportData(data({ customers, treatmentRecords: [], media: [] }));
+        expect(r.valid).toBe(false);
+        expect(r.errors).toHaveLength(5);
+        expect(r.errors[0]).toBe('顧客の1件目（customers[0]）の「id」: 半角英数字・ハイフン・下線の1〜64文字ではありません');
+        expect(r.errors[4]).toContain('customers[4]');
+    });
+
+    test('UT-IMP-121: 1件でも不正なら有効なデータを返さない（全体拒否）', () => {
+        const r = validateImportData(data({ customers: [baseCustomer(), baseCustomer({ id: 'c-2', name: { a: 1 } })] }));
+        expect(r.valid).toBe(false);
+        expect(r.data).toBeUndefined();
+    });
+
+    test('UT-IMP-122: 未知の項目は落とす', () => {
+        const r = validateImportData(data({ customers: [baseCustomer({ evil: '<script>' })] }));
+        expect(r.valid).toBe(true);
+        expect(r.data.customers[0].evil).toBeUndefined();
+    });
+});
+
+describe('checkImportFileSize - ファイルの大きさ', () => {
+    test('UT-IMP-130: 上限は50MBで、サンプル（約10MB）は通る', () => {
+        expect(IMPORT_MAX_FILE_BYTES).toBe(50 * 1024 * 1024);
+        expect(checkImportFileSize(10 * 1024 * 1024)).toBeNull();
+        expect(checkImportFileSize(IMPORT_MAX_FILE_BYTES)).toBeNull();
+        expect(checkImportFileSize(IMPORT_MAX_FILE_BYTES + 1)).toContain('50MB');
+    });
+});
+
+describe('validateDuration - 施術時間', () => {
+    test('UT-DUR-001: 未入力は通す', () => {
+        expect(validateDuration('')).toBeNull();
+        expect(validateDuration(null)).toBeNull();
+    });
+    test('UT-DUR-002: 1〜480の整数は通す', () => {
+        expect(validateDuration('1')).toBeNull();
+        expect(validateDuration(480)).toBeNull();
+    });
+    test.each(['0', '481', '9999', '-5', '1.5', 'abc'])('UT-DUR-003: %s は拒否', (v) => {
+        expect(validateDuration(v)).toBe('施術時間は1〜480の整数で入力してください');
+    });
+});
+
+describe('日付だけの文字列はローカル日付（TZ に依存しない）', () => {
+    // jest の中では process.env.TZ を後から変えても効かないため、TZ を付けた別の node で確かめる
+    const runInTZ = (tz, body) => {
+        const { spawnSync } = require('child_process');
+        const script = `const c = require(${JSON.stringify(require.resolve('./smrm.calc'))});\n` +
+            `const out = (() => { ${body} })();\nprocess.stdout.write(JSON.stringify(out));`;
+        const r = spawnSync(process.execPath, ['-e', script], {
+            env: { ...process.env, TZ: tz }, encoding: 'utf-8', timeout: 20000
+        });
+        if (r.status !== 0) throw new Error(r.stderr || 'child failed');
+        return JSON.parse(r.stdout);
+    };
+
+    test('UT-TZ-001: TZ=America/Los_Angeles でも formatDate が前日にならない', () => {
+        const out = runInTZ('America/Los_Angeles', `return {
+            offset: new Date(2026, 0, 1).getTimezoneOffset(),
+            a: c.formatDate('1990-05-10'), b: c.formatDate('2026-02-28') };`);
+        expect(out.offset).toBeGreaterThan(0);
+        expect(out.a).toBe('1990/05/10');
+        expect(out.b).toBe('2026/02/28');
+    });
+
+    test('UT-TZ-002: TZ=America/Los_Angeles でも誕生日当日に年齢が上がる', () => {
+        const out = runInTZ('America/Los_Angeles', `
+            const RealDate = Date;
+            const fixed = new RealDate(2026, 1, 28, 9, 0).getTime();
+            global.Date = class extends RealDate { constructor(...a) { if (a.length === 0) super(fixed); else super(...a); } };
+            global.Date.now = () => fixed;
+            return { a: c.calcAge('1975-02-28'), b: c.calcAge('1975-03-01') };`);
+        expect(out).toEqual({ a: 51, b: 50 });
+    });
+
+    test('UT-TZ-003: parseDateOnly はローカルの0時を返し、不正なら null', () => {
+        const out = runInTZ('America/Los_Angeles', `
+            const d = c.parseDateOnly('1990-05-10');
+            return { parts: [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()],
+                     bad1: c.parseDateOnly('2026-02-30'), bad2: c.parseDateOnly('abc') };`);
+        expect(out.parts).toEqual([1990, 4, 10, 0]);
+        expect(out.bad1).toBeNull();
+        expect(out.bad2).toBeNull();
+    });
+});
+
+describe('isValidDateString / validateCustomer の実在日付', () => {
+    test('UT-DATE-001: 実在しない日付を拒否', () => {
+        expect(isValidDateString('2026-02-28')).toBe(true);
+        expect(isValidDateString('2024-02-29')).toBe(true);
+        expect(isValidDateString('2025-02-29')).toBe(false);
+        expect(isValidDateString('2026-13-01')).toBe(false);
+        expect(isValidDateString('2026-1-1')).toBe(false);
+        expect(isValidDateString(20260101)).toBe(false);
+    });
+    test('UT-DATE-002: validateCustomer は実在しない生年月日を形式不正とする', () => {
+        const r = validateCustomer({ name: 'a', birthDate: '2001-02-30' });
+        expect(r.valid).toBe(false);
+        expect(r.errors).toContain('生年月日の形式が不正です');
+    });
+});
+
+describe('resolveImagePreset - 継承プロパティを返さない', () => {
+    test.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])('UT-IP-006: %s は standard', (k) => {
+        expect(resolveImagePreset(k)).toEqual({ maxLongSide: 1200, jpegQuality: 0.80 });
+    });
+});
+
+describe('DISPLAY_SETTING_FIELDS - 表示設定の既知キー', () => {
+    test('UT-DS-001: 顧客12項目・施術4項目', () => {
+        expect(Object.keys(DISPLAY_SETTING_FIELDS.customer)).toHaveLength(12);
+        expect(Object.keys(DISPLAY_SETTING_FIELDS.treatment)).toEqual(['menu', 'duration', 'bodyCondition', 'photo']);
     });
 });

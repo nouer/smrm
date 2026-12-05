@@ -1,0 +1,511 @@
+/**
+ * security.e2e.test.js - インポート検証・描画の安全化・配信ヘッダー・不具合修正の E2E テスト
+ * 各テストは新しいブラウザコンテキスト（IndexedDB・Service Worker が空）で動かす。
+ * 本番の HTML のまま動かし、テストの側で要素を足さない。
+ */
+const puppeteer = require('puppeteer');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+
+const APP_IP = String(process.env.E2E_APP_IP || '').trim();
+const BASE_URL = /^\d+\.\d+\.\d+\.\d+$/.test(APP_IP) ? `http://${APP_IP}:80` : `http://${process.env.E2E_APP_HOST || 'smrm-app'}:80`;
+const VERCEL_JSON = JSON.parse(fs.readFileSync(path.join(__dirname, 'vercel.json'), 'utf-8'));
+const EXPECTED_HEADERS = Object.fromEntries(VERCEL_JSON.headers[0].headers.map(h => [h.key.toLowerCase(), h.value]));
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'smrm-sec-'));
+
+// 1x1 の PNG
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const PNG_URL = `data:image/png;base64,${PNG_B64}`;
+
+function writeTmp(name, content) {
+    const file = path.join(TMP_DIR, name);
+    fs.writeFileSync(file, (typeof content === 'string' || Buffer.isBuffer(content)) ? content : JSON.stringify(content));
+    return file;
+}
+
+function httpGet(url) {
+    return new Promise((resolve, reject) => {
+        const req = http.get(url, { timeout: 15000 }, (res) => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+        });
+        req.on('timeout', () => req.destroy(new Error('timeout')));
+        req.on('error', reject);
+    });
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+describe('セキュリティ・不具合修正 E2E', () => {
+    let browser;
+    let context;
+    let page;
+    let pageErrors;
+    let cspViolations;
+
+    jest.setTimeout(120000);
+
+    beforeAll(async () => {
+        browser = await puppeteer.launch({
+            headless: 'new',
+            timeout: 60000,
+            protocolTimeout: 90000,
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-gpu',
+                `--unsafely-treat-insecure-origin-as-secure=${BASE_URL}`
+            ]
+        });
+    }, 90000);
+
+    afterAll(async () => {
+        if (browser) await browser.close();
+        try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (e) { /* 無視 */ }
+    });
+
+    async function openFreshPage(url = BASE_URL) {
+        context = await browser.createIncognitoBrowserContext();
+        page = await context.newPage();
+        page.setDefaultTimeout(20000);
+        pageErrors = [];
+        cspViolations = [];
+        page.on('pageerror', e => pageErrors.push(e.message));
+        page.on('console', msg => {
+            const text = msg.text();
+            if (/Content Security Policy|Refused to (execute|load|apply)/i.test(text)) cspViolations.push(text);
+        });
+        page.on('dialog', d => d.dismiss());
+        await page.evaluateOnNewDocument(() => {
+            window.__x = [];
+            window.__csp = [];
+            document.addEventListener('securitypolicyviolation', e => {
+                window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`);
+            });
+            localStorage.setItem('smrm_notification_enabled', '0');
+            localStorage.setItem('smrm_export_reminder_enabled', '0');
+        });
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        if (url === BASE_URL) await waitReady();
+    }
+
+    async function waitReady() {
+        await page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', { timeout: 30000 });
+    }
+
+    afterEach(async () => {
+        if (context) await context.close();
+        context = null;
+    });
+
+    const clickTab = (tab) => page.evaluate((t) => document.querySelector(`#tab-nav button[data-tab="${t}"]`).click(), tab);
+
+    const toasts = () => page.$$eval('#toast-container .toast', ts => ts.map(t => t.textContent.trim()));
+
+    async function waitToast(text) {
+        await page.waitForFunction(
+            (t) => [...document.querySelectorAll('#toast-container .toast')].some(el => el.textContent.includes(t)),
+            { timeout: 30000 }, text
+        );
+    }
+
+    /** DB の件数（アプリの関数ではなく IndexedDB を直接見る） */
+    const dbCounts = () => page.evaluate(async () => {
+        const db = await new Promise((res, rej) => {
+            const r = indexedDB.open('smrm_db');
+            r.onsuccess = e => res(e.target.result);
+            r.onerror = e => rej(e.target.error);
+        });
+        const count = (s) => new Promise((res, rej) => {
+            const r = db.transaction(s, 'readonly').objectStore(s).count();
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+        });
+        return {
+            customers: await count('customers'),
+            records: await count('treatment_records'),
+            media: await count('media'),
+            settings: await count('app_settings')
+        };
+    });
+
+    /** インポート。valid=true なら確認ダイアログで OK を押し、完了を待つ */
+    async function importJson(obj, { expectConfirm = true } = {}) {
+        await clickTab('settings');
+        const file = writeTmp(`import-${Date.now()}-${Math.random().toString(36).slice(2)}.json`, obj);
+        const input = await page.$('#import-file');
+        await input.uploadFile(file);
+        if (expectConfirm) {
+            await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+            await page.click('#confirm-ok');
+            await waitToast('インポート完了');
+        } else {
+            await waitToast('インポートに失敗しました');
+        }
+    }
+
+    const validData = (over = {}) => ({
+        appName: 'smrm',
+        customers: [
+            { id: 'c-yamada', customerCode: 'C0001', name: '山田 花子', nameKana: 'やまだ はなこ', allergies: [], medicalHistory: [] },
+            { id: 'c-suzuki', customerCode: 'C0002', name: '鈴木 一郎', nameKana: 'すずき いちろう', allergies: [], medicalHistory: [] }
+        ],
+        treatmentRecords: [
+            { id: 'r-1', customerId: 'c-yamada', visitedAt: '2026-01-02T03:04:05.000Z', chiefComplaint: '肩こり', bodyCondition: { painLevel: 2, areas: [] } }
+        ],
+        media: [1, 2, 3].map(i => ({
+            id: `p-${i}`, parentId: 'r-1', parentType: 'treatment_record', fileName: `p${i}.png`,
+            mimeType: 'image/png', dataUrl: PNG_URL, thumbnail: PNG_URL, createdAt: '2026-01-02T03:04:05.000Z'
+        })),
+        ...over
+    });
+
+    async function selectCustomerByName(name) {
+        await clickTab('customers');
+        // インポート完了のトーストの後に一覧を描き直すので、カードが出るまで待つ
+        await page.waitForFunction(
+            (n) => [...document.querySelectorAll('.customer-card')].some(c => c.textContent.includes(n)),
+            {}, name
+        );
+        await page.evaluate((n) => {
+            [...document.querySelectorAll('.customer-card')].find(c => c.textContent.includes(n)).click();
+        }, name);
+        await page.waitForFunction(() => document.getElementById('treatment-content').style.display !== 'none');
+        // 選択と施術タブへの切り替えで直近の記録を2回描くので、落ち着くまで待つ
+        await sleep(800);
+    }
+
+    // ============================================================
+    // インポートの検証
+    // ============================================================
+    test('SEC-001: 悪意あるJSON（id・thumbnail・duration に HTML）は拒否され、DB は空・スクリプトは動かない', async () => {
+        await openFreshPage();
+        const xss = {
+            appName: 'smrm',
+            customers: [
+                { id: 'c2"><img src=x onerror=__x.push(`cust-id-attr`)>', customerCode: 'C0002', name: 'ID属性' },
+                { id: 'c3', customerCode: 'C0003', name: 'サムネ' },
+                { id: "c1');__x.push('cust-onclick');('", customerCode: 'C0001', name: 'onclick' }
+            ],
+            treatmentRecords: [
+                { id: 'r1', customerId: 'c3', visitedAt: '2026-01-01T00:00:00Z', chiefComplaint: '主訴', treatmentMenu: 'm', duration: '<img src=x onerror=__x.push(`duration`)>' }
+            ],
+            media: [
+                { id: 'm1', parentId: 'c3', parentType: 'customer', fileName: 'a.jpg', thumbnail: 'x" onerror="__x.push(`thumb`)', dataUrl: 'https://example.invalid/track.png' }
+            ]
+        };
+        await importJson(xss, { expectConfirm: false });
+        const msgs = await toasts();
+        expect(msgs.join('\n')).toContain('customers[0]');
+        expect(await dbCounts()).toEqual({ customers: 0, records: 0, media: 0, settings: 0 });
+        await clickTab('customers');
+        await sleep(300);
+        expect(await page.evaluate(() => window.__x)).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-002: 1件だけ不正なファイルは全体を拒否し、正常な行も書き込まない', async () => {
+        await openFreshPage();
+        await importJson({
+            appName: 'smrm',
+            customers: [{ id: 'ok1', name: '正常1' }, { id: { a: 1 }, name: '壊れ' }, { id: 'ok2', name: '正常2' }],
+            treatmentRecords: []
+        }, { expectConfirm: false });
+        expect(await dbCounts()).toEqual({ customers: 0, records: 0, media: 0, settings: 0 });
+    });
+
+    test('SEC-003: 表示設定に不正なキーを持つファイル（dos.json 相当）は拒否され、起動不能にならない', async () => {
+        await openFreshPage();
+        await importJson({
+            appName: 'smrm', customers: [], treatmentRecords: [],
+            displaySettings: { id: 'display_settings', fields: { 'customer"]': { code: true } } }
+        }, { expectConfirm: false });
+        expect(await dbCounts()).toEqual({ customers: 0, records: 0, media: 0, settings: 0 });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitReady();
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-004: 既に壊れた表示設定が DB にあっても起動し、エクスポートと全削除が使える', async () => {
+        await openFreshPage();
+        await page.evaluate(async () => {
+            const db = await new Promise((res, rej) => {
+                const r = indexedDB.open('smrm_db');
+                r.onsuccess = e => res(e.target.result);
+                r.onerror = e => rej(e.target.error);
+            });
+            await new Promise((res, rej) => {
+                const tx = db.transaction('app_settings', 'readwrite');
+                tx.objectStore('app_settings').put({ id: 'display_settings', fields: { 'customer"]': { code: true } } });
+                tx.oncomplete = res;
+                tx.onerror = () => rej(tx.error);
+            });
+        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitReady();
+        expect(pageErrors).toEqual([]);
+        await clickTab('settings');
+        await page.click('#delete-all-btn');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await waitToast('全データを削除しました');
+        expect((await dbCounts()).settings).toBe(0);
+    });
+
+    test('SEC-005: 正しい形式で文字列に HTML を含むデータは、文字として表示されスクリプトは動かない', async () => {
+        await openFreshPage();
+        const evil = '<img src=x onerror=__x.push(1)>';
+        await importJson(validData({
+            customers: [{ id: 'c-yamada', customerCode: 'C0001', name: evil, nameKana: null, allergies: [evil] }],
+            treatmentRecords: [{ id: 'r-1', customerId: 'c-yamada', visitedAt: '2026-01-02T03:04:05.000Z', chiefComplaint: evil, treatmentMenu: evil, duration: 30 }],
+            treatmentMenus: [{ id: 'm-1', name: evil, defaultDuration: 30 }]
+        }));
+        await selectCustomerByName('<img');
+        await clickTab('history');
+        await sleep(500);
+        await clickTab('settings');
+        await sleep(300);
+        expect(await page.evaluate(() => window.__x)).toEqual([]);
+        expect(await page.$eval('#customer-list', el => el.textContent)).toContain(evil);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-006: CSP の下でアプリを一通り操作しても違反が出ない（インラインの onclick が無い）', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await selectCustomerByName('山田');
+        // 直近の記録の写真 → ライトボックス → 閉じる
+        await page.click('#recent-records-list img[data-action="open-media"]');
+        await page.waitForSelector('#media-lightbox-overlay.show');
+        await page.click('.media-lightbox-close');
+        await page.waitForFunction(() => !document.getElementById('media-lightbox-overlay').classList.contains('show'));
+        // 詳細・編集
+        await page.click('#recent-records-list [data-action="record-detail"]');
+        await page.waitForSelector('#record-detail-overlay.show');
+        await page.click('#record-detail-close');
+        await clickTab('history');
+        await page.waitForSelector('.timeline-entry');
+        await page.click('.timeline-entry .timeline-entry-header');
+        await page.waitForSelector('.timeline-entry.expanded');
+        await clickTab('customers');
+        await page.click('.customer-card [data-action="customer-detail"]');
+        await page.waitForSelector('#customer-detail-overlay.show');
+        await page.click('#customer-detail-close');
+        expect(await page.$$eval('[onclick]', els => els.length)).toBe(0);
+        expect(await page.evaluate(() => window.__csp)).toEqual([]);
+        expect(cspViolations).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test.each(['/manual.html', '/promotion.html', '/notify.html'])('SEC-007: %s も CSP 違反なく表示できる', async (p) => {
+        await openFreshPage(`${BASE_URL}${p}`);
+        await page.waitForFunction(() => document.readyState === 'complete');
+        expect(await page.evaluate(() => window.__csp)).toEqual([]);
+        expect(cspViolations).toEqual([]);
+    });
+
+    // ============================================================
+    // 配信のヘッダー
+    // ============================================================
+    test.each(['/', '/index.html', '/script.js', '/style.css', '/manifest.json'])('SEC-010: %s にセキュリティヘッダーが付く（vercel.json と同じ値）', async (p) => {
+        const res = await httpGet(`${BASE_URL}${p}`);
+        expect(res.status).toBe(200);
+        for (const [key, value] of Object.entries(EXPECTED_HEADERS)) {
+            expect(res.headers[key]).toBe(value);
+        }
+    });
+
+    test('SEC-011: テスト（*.test.js）は配信しない', async () => {
+        expect((await httpGet(`${BASE_URL}/smrm.calc.test.js`)).status).toBe(404);
+        expect((await httpGet(`${BASE_URL}/e2e.test.js`)).status).toBe(404);
+    });
+
+    // ============================================================
+    // 不具合修正
+    // ============================================================
+    test('BUG-B3: 顧客の保存を連打しても1件だけ登録される', async () => {
+        await openFreshPage();
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        await page.type('#input-customer-name', '連打 太郎');
+        await page.evaluate(() => {
+            const btn = document.getElementById('customer-form-save');
+            btn.click(); btn.click(); btn.click();
+        });
+        await page.waitForFunction(() => !document.getElementById('customer-form-overlay').classList.contains('show'));
+        await sleep(800);
+        expect((await dbCounts()).customers).toBe(1);
+    });
+
+    test('BUG-B3b: 施術記録の保存を連打しても1件だけ', async () => {
+        await openFreshPage();
+        await importJson(validData({ treatmentRecords: [], media: [] }));
+        await selectCustomerByName('鈴木');
+        await page.type('#input-chief-complaint', '連打の記録');
+        await page.evaluate(() => {
+            const btn = document.getElementById('save-record-btn');
+            btn.click(); btn.click(); btn.click();
+        });
+        await waitToast('施術記録を保存しました');
+        await sleep(800);
+        expect((await dbCounts()).records).toBe(1);
+    });
+
+    test('BUG-B3c: 既存と同じ顧客コードでは登録できない', async () => {
+        await openFreshPage();
+        await importJson(validData({ treatmentRecords: [], media: [] }));
+        await clickTab('customers');
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        await page.type('#input-customer-code', 'C0001');
+        await page.type('#input-customer-name', '重複 コード');
+        await page.click('#customer-form-save');
+        await waitToast('既に使われています');
+        expect((await dbCounts()).customers).toBe(2);
+    });
+
+    test('BUG-B4: 新規記録の施術時間は1〜480の整数のみ', async () => {
+        await openFreshPage();
+        await importJson(validData({ treatmentRecords: [], media: [] }));
+        await selectCustomerByName('鈴木');
+        await page.type('#input-chief-complaint', '時間の検証');
+        await page.type('#input-duration', '9999');
+        await page.click('#save-record-btn');
+        await waitToast('施術時間は1〜480の整数で入力してください');
+        expect((await dbCounts()).records).toBe(0);
+        await page.$eval('#input-duration', el => { el.value = '-5'; });
+        await page.click('#save-record-btn');
+        await sleep(500);
+        expect((await dbCounts()).records).toBe(0);
+        await page.$eval('#input-duration', el => { el.value = '60'; });
+        await page.click('#save-record-btn');
+        await waitToast('施術記録を保存しました');
+        expect((await dbCounts()).records).toBe(1);
+    });
+
+    async function openEditOfFirstRecord() {
+        await selectCustomerByName('山田');
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForSelector('#edit-record-overlay.show');
+        await page.waitForFunction(() => document.querySelectorAll('#edit-record-media-area .media-thumb-item[data-saved]').length === 3);
+    }
+
+    test('BUG-B5: 写真の上限5枚は保存済みも数える', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await openEditOfFirstRecord();
+        const files = [1, 2, 3].map(i => writeTmp(`add${i}.png`, Buffer.from(PNG_B64, 'base64')));
+        const input = await page.$('#edit-record-media-area .media-file-input');
+        await input.uploadFile(...files);
+        await waitToast('写真は最大5枚までです');
+        expect(await page.$$eval('#edit-record-media-area .media-thumb-item', els => els.length)).toBe(5);
+        await page.click('#edit-record-save');
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        expect((await dbCounts()).media).toBe(5);
+    });
+
+    test('BUG-B6: 編集中に保存済み写真を消してもキャンセルすれば戻る。保存すれば消える', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await openEditOfFirstRecord();
+        await page.click('#edit-record-media-area .media-thumb-item[data-saved] .media-thumb-remove');
+        expect(await page.$$eval('#edit-record-media-area .media-thumb-item[data-saved]', els => els.length)).toBe(2);
+        expect((await dbCounts()).media).toBe(3);
+        await page.click('#edit-record-cancel');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        expect((await dbCounts()).media).toBe(3);
+        // もう一度開くと3枚。今度は消して保存する
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForFunction(() => document.querySelectorAll('#edit-record-media-area .media-thumb-item[data-saved]').length === 3);
+        await page.click('#edit-record-media-area .media-thumb-item[data-saved] .media-thumb-remove');
+        await page.click('#edit-record-save');
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        await sleep(300);
+        expect((await dbCounts()).media).toBe(2);
+    });
+
+    test('BUG-B7: ふりがなで検索できる', async () => {
+        await openFreshPage();
+        await importJson(validData({ treatmentRecords: [], media: [] }));
+        await clickTab('customers');
+        await page.type('#customer-search', 'すずき');
+        const visible = await page.$$eval('.customer-card', cards => cards.filter(c => c.style.display !== 'none').map(c => c.textContent));
+        expect(visible).toHaveLength(1);
+        expect(visible[0]).toContain('鈴木');
+    });
+
+    test('BUG-B8: 顧客のいない記録もエクスポートに含める', async () => {
+        await openFreshPage();
+        await importJson(validData({ treatmentRecords: [], media: [] }));
+        await page.evaluate(async () => {
+            const db = await new Promise((res, rej) => {
+                const r = indexedDB.open('smrm_db');
+                r.onsuccess = e => res(e.target.result);
+                r.onerror = e => rej(e.target.error);
+            });
+            await new Promise((res, rej) => {
+                const tx = db.transaction('treatment_records', 'readwrite');
+                tx.objectStore('treatment_records').put({ id: 'orphan-1', customerId: 'gone', visitedAt: '2026-01-01T00:00:00.000Z', chiefComplaint: '孤立' });
+                tx.oncomplete = res;
+                tx.onerror = () => rej(tx.error);
+            });
+            const orig = URL.createObjectURL.bind(URL);
+            URL.createObjectURL = (blob) => { window.__exportBlob = blob; return orig(blob); };
+        });
+        await clickTab('settings');
+        await page.click('#export-btn');
+        await page.waitForFunction(() => !!window.__exportBlob);
+        const exported = JSON.parse(await page.evaluate(() => window.__exportBlob.text()));
+        expect(exported.treatmentRecords.map(r => r.id)).toContain('orphan-1');
+    });
+
+    test('BUG-B10: 全データ削除の後、選んでいた顧客のカルテが画面に残らない', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await selectCustomerByName('山田');
+        await clickTab('history');
+        await page.waitForSelector('.timeline-entry');
+        await clickTab('settings');
+        await page.click('#delete-all-btn');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await waitToast('全データを削除しました');
+        const state = await page.evaluate(() => ({
+            bodyHasName: document.getElementById('app-main') ? document.getElementById('app-main').textContent.includes('山田') : document.body.textContent.includes('山田'),
+            treatmentShown: document.getElementById('treatment-content').style.display !== 'none',
+            historyShown: document.getElementById('history-content').style.display !== 'none',
+            bar: document.getElementById('selected-customer-bar').textContent.trim(),
+            timeline: document.getElementById('timeline-container').textContent.trim(),
+            recent: document.getElementById('recent-records-list').textContent.trim()
+        }));
+        expect(state).toEqual({ bodyHasName: false, treatmentShown: false, historyShown: false, bar: '', timeline: '', recent: '' });
+    });
+
+    test('BUG-B12: Service Worker はお知らせ（クエリ付き）とサンプルをキャッシュに入れない', async () => {
+        await openFreshPage();
+        await page.evaluate(() => navigator.serviceWorker.ready);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitReady();
+        await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 30000 });
+        await page.evaluate(async () => {
+            await fetch('/notify.html?_t=' + Date.now());
+            await fetch('/manifest.json');
+        });
+        await sleep(500);
+        const urls = await page.evaluate(async () => {
+            const out = [];
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const req of await cache.keys()) out.push(new URL(req.url).pathname + new URL(req.url).search);
+            }
+            return out;
+        });
+        expect(urls.length).toBeGreaterThan(0);
+        expect(urls.filter(u => u.includes('notify') || u.includes('sample_data') || u.includes('?'))).toEqual([]);
+    });
+});
