@@ -45,7 +45,10 @@ bash scripts/rebuild.sh
 # ユニットテスト（smrm.calc.test.js のみ）
 npx jest --selectProjects unit
 
-# 全テスト（ユニット + E2E）
+# 全テスト（ユニット + E2E + ユースケース）。1段ごとに期限（既定900秒）。CI もこれを使う
+bash scripts/test.sh
+
+# ユニット + E2E（ホストで）
 npm test
 
 # E2Eテスト（Docker内で実行）

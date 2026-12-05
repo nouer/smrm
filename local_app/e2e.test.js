@@ -12,7 +12,7 @@ describe('E2E Test: smrm App', () => {
     let baseUrl = 'http://smrm-app:80';
     const pageErrors = [];
 
-    jest.setTimeout(300000);
+    jest.setTimeout(120000);
 
     beforeAll(async () => {
         console.log('[E2E] beforeAll: start');
@@ -66,8 +66,8 @@ describe('E2E Test: smrm App', () => {
         console.log('[E2E] launching Chromium...');
         browser = await puppeteer.launch({
             headless: 'new',
-            timeout: 300000,
-            protocolTimeout: 300000,
+            timeout: 60000,
+            protocolTimeout: 120000,
             args: [
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
@@ -98,7 +98,7 @@ describe('E2E Test: smrm App', () => {
         });
 
         console.log('[E2E] beforeAll: done');
-    }, 300000);
+    }, 120000);
 
     afterAll(async () => {
         console.log('[E2E] afterAll: closing browser...');

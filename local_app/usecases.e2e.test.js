@@ -16,7 +16,7 @@ describe('ユースケースE2E: smrm', () => {
     /** エクスポートで取得したJSONデータ（UC6で使用） */
     let exportedJsonData = null;
 
-    jest.setTimeout(300000);
+    jest.setTimeout(120000);
 
     // ========== セットアップ ==========
 
@@ -68,8 +68,8 @@ describe('ユースケースE2E: smrm', () => {
 
         browser = await puppeteer.launch({
             headless: 'new',
-            timeout: 300000,
-            protocolTimeout: 300000,
+            timeout: 60000,
+            protocolTimeout: 120000,
             args: [
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
@@ -129,7 +129,7 @@ describe('ユースケースE2E: smrm', () => {
         );
 
         console.log('[UC-E2E] beforeAll: done (clean state)');
-    }, 300000);
+    }, 120000);
 
     afterAll(async () => {
         if (browser) await browser.close();
@@ -1167,7 +1167,7 @@ describe('ユースケースE2E: smrm', () => {
             await confirmDialogOK();
 
             // 10,000件の取り込みは時間がかかるので長めに待つ
-            await waitForToast('インポート完了', 240000);
+            await waitForToast('インポート完了', 110000);
             expect(await getErrorToasts()).toHaveLength(0);
 
             // 進捗のトーストが残らない（フェードアウト後に DOM から外れるまで待つ）
@@ -1184,7 +1184,7 @@ describe('ユースケースE2E: smrm', () => {
             await new Promise(r => setTimeout(r, 1000));
             const cardCount = await page.$$eval('#customer-list .customer-card', cards => cards.length);
             expect(cardCount).toBeGreaterThanOrEqual(100);
-        }, 300000);
+        }, 120000);
     });
 
     // ============================================================

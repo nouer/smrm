@@ -161,10 +161,23 @@ async function main() {
         executablePath: findBrowser(),
         userDataDir: profile,
         args: ['--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--lang=ja-JP'],
-        defaultViewport: DESKTOP
+        defaultViewport: DESKTOP,
+        timeout: 60000,
+        protocolTimeout: 120000
     });
     try {
         const page = await browser.newPage();
+        // 予期せず開いたタブ（お知らせ・マニュアル等）は閉じる。残ると撮影対象のタブが裏に回って止まるため
+        browser.on('targetcreated', async (target) => {
+            if (target.type() !== 'page') return;
+            try {
+                const opened = await target.page();
+                if (opened && opened !== page) {
+                    console.log(`  予期しないタブを閉じました: ${target.url()}`);
+                    await opened.close();
+                }
+            } catch (e) { /* 既に閉じている */ }
+        });
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
         console.log(`撮影: ${BASE_URL} → ${OUT_DIR}`);
