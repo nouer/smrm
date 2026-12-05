@@ -14,7 +14,7 @@
  */
 function calcAge(birthDate) {
     const today = new Date();
-    const birth = new Date(birthDate);
+    const birth = parseDateOnly(birthDate) || new Date(birthDate);
     let age = today.getFullYear() - birth.getFullYear();
     const m = today.getMonth() - birth.getMonth();
     if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
@@ -44,9 +44,8 @@ function validateCustomer(customer) {
 
     // birthDate: 任意、入力された場合は過去日付、0-150歳
     if (customer.birthDate != null && customer.birthDate !== '') {
-        const birth = new Date(customer.birthDate);
         const today = new Date();
-        if (isNaN(birth.getTime())) {
+        if (!isValidDateString(customer.birthDate)) {
             errors.push('生年月日の形式が不正です');
         } else {
             const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -280,7 +279,7 @@ function formatDateTimeLocal(date) {
  * @returns {string}
  */
 function formatDate(dateStr) {
-    const d = new Date(dateStr);
+    const d = parseDateOnly(dateStr) || new Date(dateStr);
     if (isNaN(d.getTime())) return '---';
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
@@ -712,7 +711,7 @@ function resolveImagePreset(preset) {
         standard: { maxLongSide: 1200, jpegQuality: 0.80 },
         compact:  { maxLongSide: 800,  jpegQuality: 0.60 }
     };
-    return presets[preset] || presets.standard;
+    return Object.prototype.hasOwnProperty.call(presets, preset) ? presets[preset] : presets.standard;
 }
 
 // ============================================================

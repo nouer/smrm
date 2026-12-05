@@ -18,9 +18,20 @@ const PRECACHE_ASSETS = [
     '/icons/icon-maskable-512.png',
     '/icons/apple-touch-icon.png',
     '/icons/favicon-32.png',
-    '/icons/favicon-16.png',
-    '/notify.html'
+    '/icons/favicon-16.png'
 ];
+
+// キャッシュに入れないもの。お知らせは毎回ネットワークから読む。サンプル（約10MB）は1回きりの取得
+const NETWORK_ONLY_PATHS = new Set(['/notify.html', '/sample_data.json']);
+const STATIC_ASSET_RE = /\.(?:html|js|css|png|jpe?g|gif|webp|svg|ico|json|webmanifest|woff2?)$/i;
+
+/** キャッシュしてよいのは、同一オリジンで、クエリの無い precache の一覧か静的資産だけ */
+function isCacheable(url) {
+    if (url.origin !== self.location.origin) return false;
+    if (url.search) return false;
+    if (NETWORK_ONLY_PATHS.has(url.pathname)) return false;
+    return PRECACHE_ASSETS.includes(url.pathname) || STATIC_ASSET_RE.test(url.pathname);
+}
 
 self.addEventListener('install', (event) => {
     event.waitUntil(
@@ -51,15 +62,21 @@ self.addEventListener('fetch', (event) => {
     if (event.request.method !== 'GET') {
         return;
     }
+    const url = new URL(event.request.url);
+    // 他オリジン・キャッシュしないものは Service Worker を通さずブラウザに任せる（ネットワーク）
+    if (url.origin !== self.location.origin || NETWORK_ONLY_PATHS.has(url.pathname)) {
+        return;
+    }
 
+    const isNavigation = event.request.mode === 'navigate';
     event.respondWith(
-        caches.match(event.request)
+        caches.match(event.request, { ignoreSearch: isNavigation })
             .then((cached) => {
                 if (cached) {
                     return cached;
                 }
                 return fetch(event.request).then((response) => {
-                    if (!response || response.status !== 200 || response.type === 'opaque') {
+                    if (!response || response.status !== 200 || response.type !== 'basic' || !isCacheable(url)) {
                         return response;
                     }
                     const responseClone = response.clone();
@@ -73,6 +90,7 @@ self.addEventListener('fetch', (event) => {
                 if (event.request.destination === 'document') {
                     return caches.match('/index.html');
                 }
+                return Response.error();
             })
     );
 });

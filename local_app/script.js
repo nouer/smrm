@@ -336,10 +336,16 @@ async function collectAndSaveMenuSettings() {
     const rows = document.querySelectorAll('#menu-settings-list .menu-settings-row');
     const menus = [];
     let sortOrder = 0;
+    let invalid = null;
     rows.forEach(row => {
         const name = row.querySelector('.menu-name-input').value.trim();
         if (!name) return;
         const durationVal = row.querySelector('.menu-duration-input').value;
+        const check = validateTreatmentMenu({ name, defaultDuration: durationVal });
+        if (!check.valid) {
+            invalid = invalid || check.errors[0];
+            return;
+        }
         const duration = durationVal ? Number(durationVal) : null;
         menus.push({
             id: row.dataset.menuId || generateUUID(),
@@ -348,6 +354,11 @@ async function collectAndSaveMenuSettings() {
             sortOrder: sortOrder++
         });
     });
+    if (invalid) {
+        // 範囲外の値を保存すると、エクスポートしたファイルを取り込めなくなるため保存しない
+        showMessage(null, invalid, 'error');
+        return;
+    }
     await saveTreatmentMenus(menus);
     await refreshMenuDropdowns();
 }
@@ -483,7 +494,7 @@ async function stageMediaFiles(files, parentType, containerEl) {
     const imgPreset = resolveImagePreset((currentImageSettings || getDefaultImageSettings()).preset);
     for (const file of files) {
         if (!file.type.startsWith('image/')) continue;
-        if (current.length >= MEDIA_MAX_PER_RECORD) {
+        if (countAttachedMedia(parentType, containerEl) >= MEDIA_MAX_PER_RECORD) {
             showMessage(containerEl.dataset.messageId || 'record-message',
                 `写真は最大${MEDIA_MAX_PER_RECORD}枚までです`, 'error');
             break;
@@ -750,6 +761,26 @@ function showConfirm(title, message, okText = '実行', okClass = 'btn-danger') 
     });
 }
 
+// ===== 保存の再入防止（連打で二重登録しない） =====
+
+const busyActions = new Set();
+
+/**
+ * 同じ key の処理が走っている間は次を受け付けない。ボタンは処理中だけ無効にする
+ */
+async function runExclusive(key, buttonId, fn) {
+    if (busyActions.has(key)) return undefined;
+    busyActions.add(key);
+    const button = buttonId ? document.getElementById(buttonId) : null;
+    if (button) button.disabled = true;
+    try {
+        return await fn();
+    } finally {
+        busyActions.delete(key);
+        if (button) button.disabled = false;
+    }
+}
+
 async function closeEditOverlayWithConfirm(overlayId) {
     const ok = await showConfirm('確認', '編集中の内容が失われます。閉じますか？', '閉じる', 'btn-danger');
     if (ok) document.getElementById(overlayId).classList.remove('show');
@@ -757,10 +788,39 @@ async function closeEditOverlayWithConfirm(overlayId) {
 
 // ===== 顧客管理 =====
 
+// 検索は表示中の文字ではなく顧客データ（氏名・ふりがな・顧客コード）で照合する
+let customerSearchIndex = new Map();
+
+function normalizeSearchText(text) {
+    return String(text || '').toLowerCase().replace(/[\s\u3000]+/g, '');
+}
+
+function buildCustomerSearchText(customer) {
+    return [customer.name, customer.nameKana, customer.customerCode]
+        .filter(v => typeof v === 'string')
+        .map(normalizeSearchText)
+        .join('\n');
+}
+
+function applyCustomerSearch() {
+    const searchInput = document.getElementById('customer-search');
+    const query = normalizeSearchText(searchInput ? searchInput.value : '');
+    document.querySelectorAll('.customer-card').forEach(card => {
+        if (!query) {
+            card.style.display = '';
+            return;
+        }
+        const text = customerSearchIndex.get(card.dataset.customerId) || '';
+        card.style.display = text.includes(query) ? '' : 'none';
+    });
+}
+
 async function loadCustomers() {
     const customers = await getAllFromStore('customers');
     customers.sort((a, b) => (a.customerCode || '').localeCompare(b.customerCode || ''));
     const container = document.getElementById('customer-list');
+
+    customerSearchIndex = new Map(customers.map(c => [c.id, buildCustomerSearchText(c)]));
 
     if (customers.length === 0) {
         container.innerHTML = '<div class="empty-state"><p>顧客が登録されていません</p></div>';
@@ -768,12 +828,13 @@ async function loadCustomers() {
     }
 
     const allCustomerMedia = await getByIndex('media', 'parentType', 'customer');
-    const mediaByCustomer = {};
+    const mediaByCustomer = new Map();
     for (const m of allCustomerMedia) {
-        if (!mediaByCustomer[m.parentId]) mediaByCustomer[m.parentId] = m;
+        if (!mediaByCustomer.has(m.parentId)) mediaByCustomer.set(m.parentId, m);
     }
 
-    container.innerHTML = customers.map(c => renderCustomerCard(c, mediaByCustomer[c.id])).join('');
+    container.innerHTML = customers.map(c => renderCustomerCard(c, mediaByCustomer.get(c.id))).join('');
+    applyCustomerSearch();
 }
 
 function renderCustomerCard(customer, media) {
@@ -1166,7 +1227,10 @@ function collectMedicalHistory() {
 
 async function saveCustomer(event) {
     event.preventDefault();
+    return runExclusive('save-customer', 'customer-form-save', saveCustomerInner);
+}
 
+async function saveCustomerInner() {
     const editId = document.getElementById('edit-customer-id').value;
     const name = document.getElementById('input-customer-name').value.trim();
     const nameKana = document.getElementById('input-customer-kana').value.trim() || null;
@@ -1195,6 +1259,12 @@ async function saveCustomer(event) {
     const now = new Date().toISOString();
 
     try {
+        const allCustomers = await getAllFromStore(CUSTOMERS_STORE);
+        if (customerCode && allCustomers.some(c => c.customerCode === customerCode && c.id !== editId)) {
+            showMessage('customer-form-message', `顧客コード「${customerCode}」は既に使われています`, 'error');
+            return;
+        }
+
         if (editId) {
             const existing = await getFromStore('customers', editId);
             if (!existing) return;
@@ -1217,7 +1287,6 @@ async function saveCustomer(event) {
             showMessage('customer-form-message', '顧客情報を更新しました', 'success');
         } else {
             if (!customerCode) {
-                const allCustomers = await getAllFromStore('customers');
                 const existingCodes = allCustomers.map(c => c.customerCode).filter(Boolean);
                 customerCode = generateCustomerCode(existingCodes);
             }
@@ -1284,18 +1353,7 @@ async function deleteCustomer(customerId) {
 
 function initCustomerSearch() {
     const searchInput = document.getElementById('customer-search');
-    searchInput.addEventListener('input', () => {
-        const query = searchInput.value.trim().toLowerCase();
-        const cards = document.querySelectorAll('.customer-card');
-        cards.forEach(card => {
-            if (!query) {
-                card.style.display = '';
-                return;
-            }
-            const text = card.textContent.toLowerCase();
-            card.style.display = text.includes(query) ? '' : 'none';
-        });
-    });
+    searchInput.addEventListener('input', applyCustomerSearch);
 }
 
 // ===== 施術記録管理 =====
@@ -1309,6 +1367,10 @@ function collectBodyAreas() {
 }
 
 async function saveRecord_handler() {
+    return runExclusive('save-record', 'save-record-btn', saveRecordInner);
+}
+
+async function saveRecordInner() {
     if (!selectedCustomerId) {
         showMessage('record-message', '顧客を選択してください', 'error');
         return;
@@ -1343,6 +1405,12 @@ async function saveRecord_handler() {
     });
     if (!conditionValidation.valid) {
         showMessage('record-message', conditionValidation.errors[0], 'error');
+        return;
+    }
+
+    const durationError = validateDuration(duration);
+    if (durationError) {
+        showMessage('record-message', durationError, 'error');
         return;
     }
 
@@ -1573,7 +1641,10 @@ async function openEditRecord(recordId) {
 
 async function saveEditRecord(event) {
     event.preventDefault();
+    return runExclusive('save-edit-record', 'edit-record-save', saveEditRecordInner);
+}
 
+async function saveEditRecordInner() {
     const id = document.getElementById('edit-record-id').value;
     const original = await getFromStore('treatment_records', id);
     if (!original) return;
@@ -1596,6 +1667,12 @@ async function saveEditRecord(event) {
     });
     if (!recordValidation.valid) {
         showMessage(null, recordValidation.errors[0], 'error');
+        return;
+    }
+
+    const durationError = validateDuration(duration);
+    if (durationError) {
+        showMessage(null, durationError, 'error');
         return;
     }
 
@@ -1898,12 +1975,8 @@ function initHistoryControls() {
 async function exportData() {
     try {
         const customers = await getAllCustomers();
-        const allRecords = [];
-
-        for (const c of customers) {
-            const records = await getRecordsByCustomer(c.id);
-            allRecords.push(...records);
-        }
+        // 顧客起点で集めると、顧客のいない記録が漏れるため全件を出す
+        const allRecords = await getAllFromStore(TREATMENT_RECORDS_STORE);
 
         const allMedia = await getAllFromStore('media');
         const displaySettings = await loadDisplaySettings();
@@ -2202,6 +2275,45 @@ async function importSampleData() {
     }
 }
 
+/**
+ * 全データ削除の後、画面とメモリに残ったカルテを消す（選択・表示・フォーム・写真バッファ・オーバーレイ）
+ */
+function resetViewAfterDeleteAll() {
+    deselectCustomer();
+    historyPage = 1;
+    customerSearchIndex = new Map();
+    ['selected-customer-bar', 'history-customer-bar', 'recent-records-list', 'timeline-container',
+        'timeline-pagination', 'prev-after-notes-hint', 'allergy-warning',
+        'customer-detail-body', 'record-detail-body'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '';
+    });
+    const hint = document.getElementById('prev-after-notes-hint');
+    if (hint) hint.style.display = 'none';
+    resetTreatmentForm();
+    const customerForm = document.getElementById('customer-form');
+    if (customerForm) customerForm.reset();
+    const editForm = document.getElementById('edit-record-form');
+    if (editForm) editForm.reset();
+    ['allergy-list-form', 'history-list-form'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '';
+    });
+    document.querySelectorAll('.media-attach-area .media-thumb-grid').forEach(grid => { grid.innerHTML = ''; });
+    Object.keys(mediaStagingBuffers).forEach(key => clearMediaStaging(key));
+    ['customer-form-overlay', 'edit-record-overlay', 'record-detail-overlay', 'customer-detail-overlay'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.classList.remove('show');
+            delete el.dataset.customerId;
+            delete el.dataset.recordId;
+        }
+    });
+    closeLightbox();
+    const search = document.getElementById('customer-search');
+    if (search) search.value = '';
+}
+
 async function deleteAllData() {
     const confirmed = await showConfirm('全データ削除', '全てのデータを削除します。この操作は取り消せません。本当に削除しますか？');
     if (!confirmed) return;
@@ -2219,10 +2331,11 @@ async function deleteAllData() {
             tx.onerror = (event) => reject(event.target.error);
         });
 
-        selectedCustomerId = null;
+        resetViewAfterDeleteAll();
 
         await renderCustomerList();
         await initDisplaySettings();
+        await initImageSettings();
         await initMenuSettings();
         await refreshMenuDropdowns();
 
@@ -2447,6 +2560,9 @@ async function initDisplaySettings() {
 
     applyDisplaySettings(settings);
 
+    // リスナーは最初の1回だけ付ける（インポートのたびに呼ばれるため）
+    if (displaySettingsListenersBound) return;
+    displaySettingsListenersBound = true;
     document.querySelectorAll('[data-display-key]').forEach(checkbox => {
         checkbox.addEventListener('change', async () => {
             const newSettings = collectDisplaySettingsFromUI();
@@ -2455,11 +2571,13 @@ async function initDisplaySettings() {
         });
     });
 }
+let displaySettingsListenersBound = false;
 
 // ============================================================
 // initApp() - メイン初期化
 // ============================================================
 
+let imageSettingsListenerBound = false;
 async function initImageSettings() {
     const settings = await loadImageSettings();
     currentImageSettings = settings;
@@ -2467,6 +2585,9 @@ async function initImageSettings() {
     if (!select) return;
     select.value = settings.preset || 'standard';
     updateImagePresetHint(settings.preset || 'standard');
+    // リスナーは最初の1回だけ付ける（インポートのたびに呼ばれるため）
+    if (imageSettingsListenerBound) return;
+    imageSettingsListenerBound = true;
     select.addEventListener('change', async () => {
         const newSettings = { preset: select.value };
         await saveImageSettings(newSettings);
