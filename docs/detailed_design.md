@@ -110,7 +110,19 @@
 | fatigueLevel | 任意、0〜10の整数 | 「疲労レベルは0〜10の整数で入力してください」 |
 | areas | 任意、配列であること | 「気になる部位の形式が不正です」 |
 
-### 3.4 インポートデータバリデーション (`validateImportData`)
+### 3.4 インポートデータバリデーション (`validateImportData(data, options)`)
+
+全件・全項目を検証する。**1件でも不正があればファイル全体を拒否し、何も書き込まない。**
+正常なときは、既知の項目だけを新しいオブジェクトへ写した正規化データ（`data`）を返す。
+未知の項目と `__proto__`・`constructor`・`prototype` のキーは、この写しで落ちる。
+
+戻り値は `{ valid, errors[], error?, data? }`。`errors` は先頭から最大5件で、
+「顧客の2件目（customers[1]）の「id」: …」のように、配列・何件目・項目が分かる文にする。
+`error` は `errors` を改行でつないだもの（トーストにそのまま出す）。
+
+`options.existingCustomerIds`・`options.existingRecordIds` には DB に既にある id を渡す（参照の整合に使う）。
+
+**全体の形**
 
 | ルール | エラーメッセージ |
 |--------|----------------|
@@ -118,7 +130,44 @@
 | `appName === 'smrm'` | 「このファイルはsmrm形式ではありません」 |
 | `customers` が配列 | 「customersフィールドが不正です」 |
 | `treatmentRecords` が配列 | 「treatmentRecordsフィールドが不正です」 |
-| `treatmentMenus` が配列またはundefined | 「treatmentMenusフィールドが不正です」 |
+| `treatmentMenus` が配列・null・undefined | 「treatmentMenusフィールドが不正です」 |
+| `media` が配列・null・undefined | 「mediaフィールドが不正です」 |
+| 各配列の要素がオブジェクト（null・配列・文字列は不可） | 「…: オブジェクトではありません」 |
+| 各配列の中で `id` が重複しない | 「…の「id」: 同じファイルの中で重複しています」 |
+
+**項目の規則**（未指定・null・空文字は「任意」の項目なら通す）
+
+| 種類 | 規則 |
+|------|------|
+| id（顧客・記録・写真・メニュー・customerId・parentId・treatmentMenuId） | 文字列で `^[A-Za-z0-9_-]{1,64}$`（`generateUUID` の形を含む） |
+| 氏名 | 必須の文字列、100文字以内 |
+| ふりがな・顧客コード・職業・担当施術者・施術メニュー名 | 文字列、100文字以内 |
+| 電話番号 | 文字列、100文字以内（取り込みでは書式を問わない） |
+| メール | 文字列、254文字以内 |
+| 住所・紹介元・利用動機 | 文字列、1000文字以内 |
+| 備考（顧客） | 文字列、10000文字以内 |
+| 主訴・所見・施術内容・施術後メモ・体調メモ | 文字列、2000文字以内 |
+| 生年月日・初回施術日 | `YYYY-MM-DD` で実在する日付 |
+| 施術日時 | 必須。ISO 8601 の日時（`2026-01-02T03:04:05.000Z` など） |
+| 登録日時・更新日時 | ISO 8601 の日時 |
+| 性別 | `male` / `female` / `other` |
+| アレルギー | 配列（100件まで）。要素は100文字以内の文字列か `{ allergen, severity(mild/moderate/severe), note }` |
+| 既往歴 | 配列（100件まで）。要素は200文字以内の文字列か `{ condition, note }` |
+| 施術時間 | 1〜480の整数 |
+| 体調レベル（痛み・凝り・疲労） | 0〜10の整数 |
+| 気になる部位 | 50文字以内の文字列の配列（50件まで） |
+| 記録の `customerId` | 既存の顧客かファイル内の顧客を指す |
+| 写真の `parentType` | `customer` / `treatment_record` |
+| 写真の `parentId` | 種別に合う既存またはファイル内の顧客・記録を指す |
+| 写真の `dataUrl`・`thumbnail` | 必須。`^data:image/(jpeg\|png\|gif\|webp\|svg+xml);base64,[A-Za-z0-9+/]+={0,2}$` のみ。外部 URL は不可 |
+| メニュー | `id` 必須、名前は必須の100文字以内、`defaultDuration` は1〜480の整数、`sortOrder` は整数 |
+| 表示設定 `displaySettings.fields` | 区分（customer / treatment）と項目は既知のキーのみ、値は真偽値。それ以外の項目（`tabs` など）は落とす |
+| 画像設定 `imageSettings.preset` | `high` / `standard` / `compact` |
+
+`svg+xml` を許すのは、サンプルデータ（`sample_data.json`）の写真が SVG だからである。
+写真は `<img>` でしか表示せず、`<img>` で読んだ SVG はスクリプトを実行しない。
+
+**ファイルの大きさ**: `checkImportFileSize(file.size)` で `file.text()` の前に確かめる。上限は50MB（`IMPORT_MAX_FILE_BYTES`）。
 
 ### 3.5 施術メニューバリデーション (`validateTreatmentMenu`)
 
@@ -139,7 +188,11 @@
 | `validateCustomer(customer)` | バリデーション | 顧客オブジェクト | `{valid, errors[]}` | 顧客情報の入力検証 |
 | `validateTreatmentRecord(record)` | バリデーション | 施術記録オブジェクト | `{valid, errors[]}` | 施術記録の入力検証 |
 | `validateBodyCondition(condition)` | バリデーション | 体調レベルオブジェクト | `{valid, errors[]}` | 体調レベルの入力検証 |
-| `validateImportData(data)` | バリデーション | インポートデータ | `{valid, error?}` | インポートデータの形式検証 |
+| `validateImportData(data, options)` | バリデーション | インポートデータ, 既存id | `{valid, errors[], error?, data?}` | インポートデータの全件・全項目検証と正規化 |
+| `checkImportFileSize(size)` | バリデーション | バイト数 | エラー文 or null | インポートファイルの上限（50MB） |
+| `validateDuration(value)` | バリデーション | 施術時間 | エラー文 or null | 1〜480の整数（新規・編集で共通） |
+| `parseDateOnly(str)` | 日付 | "YYYY-MM-DD" | Date or null | ローカル時刻の0時として解釈。実在しない日付は null |
+| `isValidDateString(str)` | 日付 | 文字列 | boolean | "YYYY-MM-DD" で実在する日付か |
 | `validateTreatmentMenu(menu)` | バリデーション | メニューオブジェクト | `{valid, errors[]}` | 施術メニューの入力検証 |
 | `mergeMenusByName(existing, imported)` | マージ | 既存配列, インポート配列 | マージ済み配列 | 名前ベースのメニューマージ |
 | `generateUUID()` | ユーティリティ | なし | UUID文字列 | UUID v4 生成 |
@@ -171,23 +224,25 @@
 
 ### 5.2 エクスポート処理フロー
 
-1. 全ストアからデータ取得（customers, treatment_records, media, app_settings）
+1. 全ストアからデータ取得（customers, treatment_records, media, app_settings）。施術記録は顧客起点ではなく全件を出す（顧客のいない記録も漏らさない）
 2. JSON オブジェクトを構築
 3. `Blob` を生成し `URL.createObjectURL` でダウンロード
-4. ファイル名: `smrm_backup_YYYYMMDD_HHMMSS.json`
+4. ファイル名: `smrm_export_YYYYMMDD_HHMMSS.json`
 
 ### 5.3 インポート処理フロー
 
-1. JSONファイルを `FileReader` で読み込み
-2. `validateImportData()` でフォーマット検証（`appName: 'smrm'` 必須、`customers`/`treatmentRecords` 配列必須）
-3. 顧客データをマージ（同一IDはスキップ）
-4. 施術記録をマージ（同一IDはスキップ）
-5. メディアをマージ（同一IDはスキップ）
-6. 施術メニューを `mergeMenusByName()` でマージ
-7. 表示設定をインポート（存在する場合）
-8. 成功メッセージを表示
+1. `checkImportFileSize(file.size)` で大きさを確かめる（50MBまで）
+2. `file.text()` で読み込み、`JSON.parse`
+3. DB の顧客・記録の id を添えて `validateImportData()` で全件・全項目を検証する（3.4）。不正があれば、その時点で中止し何も書き込まない
+4. 確認ダイアログ
+5. 正規化データを、**1つの readwrite トランザクション**（customers・treatment_records・media・app_settings）で書き込む
+   - 顧客・施術記録・メディアは、既存と同じ id をスキップして追加する
+   - 施術メニューは既存の写しへ `mergeMenusByName()` でマージし、記録にだけ出てくるメニュー名を足す
+   - 表示設定・画像設定は、ファイルにあれば置き換える
+6. `tx.oncomplete` で成功、`tx.onabort`（または `onerror`）で失敗とする
+7. 成功メッセージを表示し、一覧・設定画面を描き直す
 
-**エラー処理**: 各ストアへの書き込みは個別のトランザクションで実行。途中でエラーが発生した場合、それ以前のストアへの書き込みはコミット済みとなる（部分インポート状態）。エラー時はトーストで失敗メッセージを表示する。
+**エラー処理**: 検証で不正があれば書き込みを始めない。書き込み中の失敗（重複以外）はトランザクションごと取り消すので、一部だけ取り込まれた状態は残らない。失敗はトーストに「何も取り込んでいません」と添えて表示する。サンプルデータのインポートも同じ経路を通る。
 
 **設計上の前提**: 本アプリのインポートは「マージ」方式（既存データを保持し、新規データのみ追加）であり、「完全復元」方式ではない。完全復元が必要な場合は、先に全データ削除を行ってからインポートする運用を想定している。
 
@@ -267,7 +322,12 @@
 
 1. **ステージング**: ファイル選択/ドロップ時に `mediaStagingBuffers` にメモリ上で保持
 2. **プレビュー**: サムネイルをグリッド表示、個別削除可能
-3. **コミット**: レコード保存時に `commitStagedMedia()` で IndexedDB に永続化
+3. **削除予定**: 編集中に保存済み写真の×を押すと、`mediaPendingDeletes` に id を積み、画面から外すだけにする。DB からはまだ消さない。キャンセルして開き直せば元に戻る
+4. **コミット**: レコード保存時に、親（顧客・施術記録）の保存・削除予定の削除・追加分の保存を `enqueueMediaChanges()` で**1つのトランザクション**に積む。写真の保存に失敗すれば親の保存も取り消され、失敗を表示する
+
+**枚数の上限**: 1レコード5枚。保存済み（削除予定を除く）とステージ中の合計で判定する（`countAttachedMedia()`）。
+
+**保存の再入防止**: 顧客・施術記録・記録の編集の保存は `runExclusive()` で包み、処理中は同じ保存を受け付けずボタンを無効にする（連打で二重登録しない）。顧客コードが既存と重なる場合は保存しない。
 
 ステージングバッファ:
 
@@ -276,6 +336,8 @@
 | `treatment_record` | 施術記録の新規作成時 |
 | `customer` | 顧客登録/編集時 |
 | `edit_treatment_record` | 施術記録の編集時 |
+
+各添付エリア（`.media-attach-area`）は `data-staging-key` でどのバッファを使うかを持つ。
 
 ### 7.4 ライトボックス
 
@@ -431,7 +493,7 @@
 
 ### 9.8 顧客カードのイニシャル表示
 
-写真が未登録の顧客カードでは、写真サムネイルの代わりに顧客名の先頭1文字（イニシャル）を表示する。
+写真が未登録の顧客カードでは、写真サムネイルの代わりに顧客名の先頭1文字（イニシャル）を表示する（要件定義 3.1 もこれに合わせた）。
 
 | 項目 | 値 |
 |------|-----|

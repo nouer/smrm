@@ -13,7 +13,7 @@
 出力: age (integer)
 
 1. today = 現在日付
-2. birth = birthDate をパース
+2. birth = parseDateOnly(birthDate)（ローカル時刻の0時。UTC と解釈しない）
 3. age = today.year - birth.year
 4. IF today.month < birth.month THEN age -= 1
 5. IF today.month == birth.month AND today.day < birth.day THEN age -= 1
@@ -25,6 +25,7 @@
 - 誕生日当日は「誕生日を迎えた」として加齢する
 - 誕生日前日までは前の年齢を返す
 - 日本の年齢計算（満年齢）に準拠
+- 日付だけの文字列を `new Date('YYYY-MM-DD')` で読むと UTC の0時になり、西側のタイムゾーン（例: `America/Los_Angeles`）では前日に変わる。そのため `parseDateOnly()` でローカルの日付として読む
 
 #### 計算例（基準日: 2026-02-28）
 
@@ -82,35 +83,51 @@
 
 ## 3. エクスポートデータバリデーションアルゴリズム
 
-### 関数: `validateImportData(data)`
+### 関数: `validateImportData(data, options)`
 
 **ファイル**: `smrm.calc.js`
+
+全件・全項目を検証し、1件でも不正があればファイル全体を拒否する。項目ごとの規則は詳細設計 3.4 にある。
 
 #### アルゴリズム
 
 ```
-入力: data (any)
-出力: { valid: boolean, error?: string }
+入力: data (any), options { existingCustomerIds?, existingRecordIds? }
+出力: { valid, errors[], error?, data? }
 
-1. IF typeof data !== 'object' OR data === null
-     RETURN { valid: false, error: 'JSONオブジェクト形式ではありません' }
-2. IF data.appName !== 'smrm'
-     RETURN { valid: false, error: 'このファイルはsmrm形式ではありません' }
-3. IF !Array.isArray(data.customers)
-     RETURN { valid: false, error: 'customersフィールドが不正です' }
-4. IF !Array.isArray(data.treatmentRecords)
-     RETURN { valid: false, error: 'treatmentRecordsフィールドが不正です' }
-5. IF data.treatmentMenus !== undefined AND !Array.isArray(data.treatmentMenus)
-     RETURN { valid: false, error: 'treatmentMenusフィールドが不正です' }
-6. RETURN { valid: true }
+1. 全体の形を確かめる（不正なら、その1件だけを errors に入れて返す）
+   - オブジェクトであること / appName === 'smrm'
+   - customers・treatmentRecords が配列 / treatmentMenus・media が配列・null・undefined
+2. version・exportedAt を確かめる（100文字以内の文字列）
+3. 配列ごとに先頭から1件ずつ（customers → treatmentRecords → media → treatmentMenus）
+   a. 要素がオブジェクトでなければエラー
+   b. スキーマにある項目だけを新しいオブジェクトへ写しながら、型・長さ・範囲・形式を確かめる
+      （スキーマに無い項目と __proto__ などのキーは写さない＝落ちる）
+   c. id が同じ配列の中で重複していればエラー
+   d. 参照を確かめる
+      - 記録の customerId: 既存の顧客 id ＋ このファイルの顧客 id のどれか
+      - 写真の parentId: parentType に合う既存またはファイル内の顧客・記録の id
+4. displaySettings: 既知の区分・項目と真偽値だけを写す。未知のキーはエラー
+5. imageSettings: preset が high / standard / compact
+6. エラーは先頭から5件までためる。5件たまったら残りは見ない
+7. エラーが1件でもあれば { valid: false, errors, error: errors.join('\n') }
+   無ければ { valid: true, errors: [], data: 正規化したデータ }
 ```
 
 #### 検証順序
 
-1. 型チェック（オブジェクトであること）
-2. アプリ識別子チェック（`appName === 'smrm'`）
-3. 必須配列チェック（customers, treatmentRecords）
-4. オプション配列チェック（treatmentMenus）
+1. 全体の形（オブジェクト・appName・配列）
+2. 顧客（項目 → 重複）
+3. 施術記録（項目 → 重複 → 顧客の参照）
+4. 写真（項目 → 重複 → 親の参照）
+5. 施術メニュー（項目 → 重複）
+6. 表示設定・画像設定
+
+#### エラー文の形
+
+`顧客の2件目（customers[1]）の「id」: 半角英数字・ハイフン・下線の1〜64文字ではありません`
+
+何件目かは1から数え、括弧の中に配列名と0始まりの添字を併記する。
 
 ---
 
@@ -203,8 +220,9 @@
   standard: { maxLongSide: 1200, jpegQuality: 0.80 }
   compact:  { maxLongSide:  800, jpegQuality: 0.60 }
 
-1. IF preset がプリセット定義に存在
+1. IF preset がプリセット定義の自身のキー（hasOwnProperty）
      RETURN 対応するプリセット値
+   ※ `__proto__`・`constructor`・`toString` などの継承プロパティは「存在しない」として扱う
 2. ELSE
      RETURN standard のプリセット値（フォールバック）
 ```
@@ -288,4 +306,5 @@
 #### 共通仕様
 
 - 月・日・時・分は2桁ゼロ埋め
+- `formatDate` は `"YYYY-MM-DD"` をローカルの日付として読む（`parseDateOnly`）。タイムゾーンによって前日にならない
 - `formatDateTime` / `formatDate` は不正な日付入力に対して `"---"` を返す

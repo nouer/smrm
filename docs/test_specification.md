@@ -6,16 +6,23 @@
 |-----------|---------|------|--------------|
 | 単体テスト | `smrm.calc.test.js` | jsdom | Jest |
 | E2Eテスト | `e2e.test.js` | Docker (node + Puppeteer) | Jest + Puppeteer |
+| E2Eテスト（セキュリティ・不具合修正） | `security.e2e.test.js` | Docker (node + Puppeteer)。テストごとに新しいブラウザコンテキスト | Jest + Puppeteer |
+| ユースケースE2E | `usecases.e2e.test.js` | Docker (node + Puppeteer) | Jest + Puppeteer |
 
 ### 実行コマンド
 
 ```bash
-# 単体テスト
-npm test
+# 全部（ユニット＋E2E＋ユースケース）。1段ごとに期限（既定900秒）を掛ける。CI もこれを使う
+bash scripts/test.sh
 
-# E2Eテスト
+# 単体テストだけ
+npx jest --selectProjects unit
+
+# E2Eテスト（Docker内で実行）
 docker compose run --rm smrm-test
 ```
+
+CI は `.github/workflows/test.yml`（push と PR、`timeout-minutes: 20`）。
 
 ---
 
@@ -104,6 +111,45 @@ docker compose run --rm smrm-test
 | UT-IMP-006 | treatmentMenusが配列でない | `{..., treatmentMenus: 'not-array'}` | `valid: false, error に 'treatmentMenusフィールドが不正'` |
 | UT-IMP-007 | treatmentMenusがundefined | `{appName: 'smrm', customers: [], treatmentRecords: []}` | `valid: true` |
 | UT-IMP-008 | treatmentMenusが配列 | `{..., treatmentMenus: [{...}]}` | `valid: true` |
+| UT-IMP-101 | 全項目そろった正常データ | 顧客・記録・写真・メニュー・表示設定・画像設定 | `valid: true`、正規化した `data` を返す |
+| UT-IMP-102 | `generateUUID` の形の id | UUID の顧客と、それを指す記録 | `valid: true` |
+| UT-IMP-103 | 顧客 id が不正 | 引用符・山括弧・空文字・65文字・数値・オブジェクト | `valid: false`、`error` に「顧客の1件目（customers[0]）」と「id」 |
+| UT-IMP-104 | 記録・写真・メニューの id が不正 | `r"x`・`m');x('`・`<b>` | `valid: false` |
+| UT-IMP-105 | 同じファイル内の id 重複 | 同じ id の顧客2件 | `valid: false`、`customers[1]` と「重複」 |
+| UT-IMP-106 | 配列の要素がオブジェクトでない | `customers: [null]`・`treatmentRecords: [[]]`・`media: ['x']` | `valid: false` |
+| UT-IMP-107 | 文字列項目の型と長さ | 氏名が数値・101文字・空、備考10001文字、主訴が数値、施術後メモ2001文字 | `valid: false`（備考10000文字は `true`） |
+| UT-IMP-108 | 任意項目の未指定・null・空文字 | 性別・生年月日が空、ふりがなが null | `valid: true` |
+| UT-IMP-109 | アレルギー・既往歴の形 | 文字列・数値の要素・未知の重症度・オブジェクト | `valid: false`（文字列の配列は `true`） |
+| UT-IMP-110 | 施術時間・体調レベルの範囲 | 9999・-5・1.5・HTML 文字列、痛み11、部位が文字列、体調が文字列 | `valid: false`（null は `true`） |
+| UT-IMP-111 | 日付・日時の形式 | `abc`・`2026-02-30`・`2026/01/01`・施術日時 `yesterday`・施術日時なし | `valid: false`（`2024-02-29` は `true`） |
+| UT-IMP-112 | 列挙値 | 性別 `unknown`・親種別 `x`・プリセット `__proto__` | `valid: false` |
+| UT-IMP-113 | 記録の customerId の参照 | 既存にもファイルにも無い顧客 | `valid: false`。`existingCustomerIds` に入れれば `true` |
+| UT-IMP-114 | 写真の親の参照 | 種別と合わない parentId／既存の記録 id | 合わなければ `false`、既存を渡せば `true` |
+| UT-IMP-115 | 写真は画像の data URL のみ | 外部URL・属性破り・`javascript:`・`data:text/html`・base64 以外の文字 | `valid: false` |
+| UT-IMP-116 | png・gif・webp の data URL | 各形式 | `valid: true` |
+| UT-IMP-117 | 表示設定のキーと値 | 未知の区分 `customer"]`・未知の項目・真偽値でない値・fields が文字列 | `valid: false`。旧形式（`tabs` あり・`fields: {}`）は通し、`tabs` を落とす |
+| UT-IMP-118 | 施術メニュー | 名前が空・時間が文字列・481・id 重複 | `valid: false` |
+| UT-IMP-119 | プロトタイプのキー | `__proto__`・`constructor` を持つ JSON | `valid: true`、写しにそのキーが無い。`({}).polluted` は undefined |
+| UT-IMP-120 | エラーの件数と文 | 不正な id の顧客8件 | `errors` は5件、1件目は「顧客の1件目（customers[0]）の「id」: …」 |
+| UT-IMP-121 | 全体拒否 | 正常1件＋不正1件 | `valid: false`、`data` を返さない |
+| UT-IMP-122 | 未知の項目 | 顧客に `evil` | `valid: true`、写しに `evil` が無い |
+| UT-IMP-130 | ファイルの上限 | 10MB・50MB・50MB＋1バイト | 50MB までは null、超えると「50MB」を含むエラー |
+
+### 2.6b 施術時間 (`validateDuration`)・日付 (`parseDateOnly` / `isValidDateString`)
+
+| テストID | テスト名 | 入力 | 期待結果 |
+|---------|---------|------|---------|
+| UT-DUR-001 | 未入力 | `''`・`null` | `null` |
+| UT-DUR-002 | 範囲内 | `'1'`・`480` | `null` |
+| UT-DUR-003 | 範囲外・整数でない | `0`・`481`・`9999`・`-5`・`1.5`・`abc` | 「施術時間は1〜480の整数で入力してください」 |
+| UT-TZ-001 | TZ に依存しない日付表示 | `TZ=America/Los_Angeles` の別プロセスで `formatDate('1990-05-10')` | `'1990/05/10'`（前日にならない） |
+| UT-TZ-002 | TZ に依存しない年齢 | 同上、基準日 2026-02-28 9:00（現地）で `calcAge('1975-02-28')` | 51 |
+| UT-TZ-003 | `parseDateOnly` | `'1990-05-10'`／`'2026-02-30'`・`'abc'` | 現地の 1990-05-10 0時／`null` |
+| UT-DATE-001 | 実在する日付か | `2025-02-29`・`2026-13-01`・`2026-1-1`・数値 | `false`（`2024-02-29` は `true`） |
+| UT-DATE-002 | 顧客の生年月日 | `2001-02-30` | 「生年月日の形式が不正です」 |
+| UT-DS-001 | 表示設定の既知キー | `DISPLAY_SETTING_FIELDS` | 顧客12項目・施術4項目 |
+
+TZ のテストは、jest の中で `process.env.TZ` を後から変えても効かないため、`TZ` を付けた別の node で動かす。
 
 ### 2.7 施術メニューバリデーション (`validateTreatmentMenu`)
 
@@ -169,6 +215,7 @@ docker compose run --rm smrm-test
 | UT-IP-003 | compactプリセット | `'compact'` | `{maxLongSide: 800, jpegQuality: 0.60}` |
 | UT-IP-004 | 未知のプリセット | `'unknown'` | `{maxLongSide: 1200, jpegQuality: 0.80}` |
 | UT-IP-005 | undefinedはstandardにフォールバック | `undefined` | `{maxLongSide: 1200, jpegQuality: 0.80}` |
+| UT-IP-006 | 継承プロパティを返さない | `'__proto__'`・`'constructor'`・`'toString'`・`'hasOwnProperty'` | `{maxLongSide: 1200, jpegQuality: 0.80}` |
 
 ---
 
@@ -295,3 +342,29 @@ docker compose run --rm smrm-test
 | E2E-054 | 施術記録編集キャンセルで確認ダイアログ表示 | 施術記録編集フォーム表示 → キャンセルボタン | `#confirm-overlay` に `.show` が付与される |
 | E2E-055 | 確認ダイアログでキャンセル→編集に戻る | 確認ダイアログ表示 → キャンセルボタン | 確認ダイアログが閉じ、編集オーバーレイは開いたまま |
 | E2E-056 | 確認ダイアログでOK→オーバーレイ閉じる | 確認ダイアログ表示 → 「閉じる」ボタン | 確認ダイアログと編集オーバーレイの両方が閉じる |
+
+### 3.17 セキュリティ・不具合修正テスト（`security.e2e.test.js`）
+
+テストごとに新しいブラウザコンテキストを開くので、IndexedDB と Service Worker は空から始まる。本番の HTML のまま動かす。
+
+| テストID | テスト名 | 操作 | 期待結果 |
+|---------|---------|------|---------|
+| SEC-001 | 悪意ある JSON を拒否 | id・thumbnail・duration に HTML を入れたファイルをインポート | 失敗のトーストに `customers[0]`。DB の4ストアが0件。一覧を開いてもスクリプトが動かない（`__x` が空） |
+| SEC-002 | 1件だけ不正なファイル | 正常2件の間に id がオブジェクトの顧客 | 全体を拒否し、正常な2件も書き込まない |
+| SEC-003 | 表示設定の不正なキー（dos.json 相当） | `fields` に `customer"]` を持つファイル | 拒否。再読み込みしても起動し、pageerror なし |
+| SEC-004 | 既に壊れた表示設定 | 不正なキーの表示設定を DB へ直接入れて再読み込み | 起動し、全データ削除ができる |
+| SEC-005 | 正しい形式で HTML を含む文字列 | 氏名・主訴・メニュー名に `<img onerror>` | 文字として表示され、スクリプトは動かない |
+| SEC-006 | CSP の下で一通り操作 | 写真の拡大・閉じる、記録の詳細、タイムラインの展開、顧客の詳細 | `onclick` 属性が0個。CSP 違反（`securitypolicyviolation`・コンソール）0件 |
+| SEC-007 | 付属ページの CSP | `manual.html`・`promotion.html`・`notify.html` を開く | CSP 違反0件 |
+| SEC-010 | 配信のセキュリティヘッダー | nginx から `/`・`/index.html`・`/script.js`・`/style.css`・`/manifest.json` を取得 | CSP ほか4つのヘッダーが `local_app/vercel.json` と同じ値 |
+| SEC-011 | テストを配信しない | `/smrm.calc.test.js`・`/e2e.test.js` | 404 |
+| BUG-B3 | 顧客の保存の連打 | 保存ボタンを3回続けて押す | 顧客は1件 |
+| BUG-B3b | 施術記録の保存の連打 | 保存ボタンを3回続けて押す | 記録は1件 |
+| BUG-B3c | 顧客コードの重複 | 既存の `C0001` で新規登録 | 「既に使われています」。件数は増えない |
+| BUG-B4 | 新規記録の施術時間 | 9999・-5・60 で保存 | 9999・-5 はエラーで保存しない。60 は保存 |
+| BUG-B5 | 写真の上限 | 保存済み3枚の記録を編集し、3枚追加 | 「最大5枚」のエラー。画面も保存後の DB も5枚 |
+| BUG-B6 | 写真の削除のキャンセル | 編集で保存済み写真を×→キャンセル→開き直す／×→保存 | キャンセルなら3枚のまま、保存すれば2枚 |
+| BUG-B7 | ふりがな検索 | 「すずき」で検索 | 鈴木のカードだけが見える |
+| BUG-B8 | 孤立した記録のエクスポート | 顧客のいない記録を DB へ入れてエクスポート | 出力の `treatmentRecords` に含まれる |
+| BUG-B10 | 全データ削除後の表示 | 顧客を選んで履歴まで開き、全データ削除 | 顧客名がどこにも残らない。施術・履歴の表示が閉じ、バー・直近の記録・タイムラインが空 |
+| BUG-B12 | Service Worker のキャッシュ | Service Worker の制御下で `notify.html?_t=…` を取得 | キャッシュに `notify`・`sample_data`・クエリ付きの URL が無い |
