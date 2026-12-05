@@ -1,0 +1,2 @@
+# テストは配信しない（Vercel のルートディレクトリは local_app）
+*.test.js
