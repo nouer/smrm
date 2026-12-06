@@ -462,11 +462,41 @@ async function deleteMedia(mediaId) {
     return deleteFromStore('media', mediaId);
 }
 
-async function deleteMediaByParent(parentId, parentType) {
-    const items = await getMediaByParent(parentId, parentType);
-    for (const item of items) {
-        await deleteFromStore('media', item.id);
-    }
+/**
+ * 親（種類と id の組）の写真の削除を、呼び出し側のトランザクションへ積む。
+ * 読み取りも同じトランザクションの中で行うので、読んでから消すまでの間に増えた写真も残らない
+ * @param {IDBTransaction} tx - MEDIA_STORE を含む書き込みトランザクション
+ */
+function enqueueMediaDeleteByParent(tx, parentId, parentType) {
+    const store = tx.objectStore(MEDIA_STORE);
+    const request = store.index('parentId').getAll(parentId);
+    request.onsuccess = () => {
+        for (const item of request.result) {
+            if (item.parentType === parentType) store.delete(item.id);
+        }
+    };
+}
+
+/**
+ * 施術記録とその写真の削除を、呼び出し側のトランザクションへ積む
+ * @param {IDBTransaction} tx - TREATMENT_RECORDS_STORE と MEDIA_STORE を含む書き込みトランザクション
+ */
+function enqueueRecordDelete(tx, recordId) {
+    enqueueMediaDeleteByParent(tx, recordId, 'treatment_record');
+    tx.objectStore(TREATMENT_RECORDS_STORE).delete(recordId);
+}
+
+/**
+ * 顧客と、その顧客の施術記録・記録の写真・顧客の写真の削除を、呼び出し側のトランザクションへ積む
+ * @param {IDBTransaction} tx - CUSTOMERS_STORE・TREATMENT_RECORDS_STORE・MEDIA_STORE を含む書き込みトランザクション
+ */
+function enqueueCustomerDelete(tx, customerId) {
+    enqueueMediaDeleteByParent(tx, customerId, 'customer');
+    const request = tx.objectStore(TREATMENT_RECORDS_STORE).index('customerId').getAllKeys(customerId);
+    request.onsuccess = () => {
+        for (const recordId of request.result) enqueueRecordDelete(tx, recordId);
+    };
+    tx.objectStore(CUSTOMERS_STORE).delete(customerId);
 }
 
 // ===== メディアUI: ステージング管理 =====
@@ -1349,14 +1379,10 @@ async function deleteCustomer(customerId) {
     if (!ok) return;
 
     try {
-        const records = await getByIndex('treatment_records', 'customerId', customerId);
-        for (const r of records) {
-            await deleteMediaByParent(r.id, 'treatment_record');
-            await deleteFromStore('treatment_records', r.id);
-        }
-
-        await deleteMediaByParent(customerId, 'customer');
-        await deleteFromStore('customers', customerId);
+        // 記録・写真・顧客を1つのトランザクションで消す（途中で失敗したら何も消さない）
+        await runWriteTx([CUSTOMERS_STORE, TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
+            enqueueCustomerDelete(tx, customerId);
+        });
 
         if (selectedCustomerId === customerId) {
             deselectCustomer();
@@ -1734,8 +1760,10 @@ async function deleteRecord(recordId) {
     if (!ok) return;
 
     try {
-        await deleteMediaByParent(recordId, 'treatment_record');
-        await deleteFromStore('treatment_records', recordId);
+        // 記録と写真を1つのトランザクションで消す（途中で失敗したら何も消さない）
+        await runWriteTx([TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
+            enqueueRecordDelete(tx, recordId);
+        });
         await loadRecentRecords();
         await loadHistory();
         showPrevAfterNotesHint();

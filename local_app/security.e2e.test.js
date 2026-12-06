@@ -521,6 +521,78 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(left).toEqual({ customers: ['c-suzuki'], records: ['same-id'], media: 3 });
     });
 
+    /** IDBObjectStore.delete を、指定したストアでだけ失敗させる（途中で失敗したときの巻き戻しを確かめる） */
+    const failDeleteOn = (storeName) => page.evaluate((name) => {
+        const orig = IDBObjectStore.prototype.delete;
+        IDBObjectStore.prototype.delete = function (key) {
+            if (this.name === name) throw new Error(`injected: ${name}`);
+            return orig.call(this, key);
+        };
+    }, storeName);
+
+    /** 顧客の写真を1枚足したデータ（顧客・記録・写真がそろう） */
+    const dataWithCustomerPhoto = () => {
+        const base = validData();
+        return {
+            ...base,
+            media: [...base.media, {
+                id: 'p-cust', parentId: 'c-yamada', parentType: 'customer', fileName: 'face.png',
+                mimeType: 'image/png', dataUrl: PNG_URL, thumbnail: PNG_URL, createdAt: '2026-01-02T03:04:05.000Z'
+            }]
+        };
+    };
+
+    test('BUG-D1: 顧客を消すと、その顧客の記録・記録の写真・顧客の写真がまとめて消え、他の顧客は残る', async () => {
+        await openFreshPage();
+        await importJson(dataWithCustomerPhoto());
+        expect(await dbCounts()).toMatchObject({ customers: 2, records: 1, media: 4 });
+        await clickTab('customers');
+        await page.click('.customer-card[data-customer-id="c-yamada"] [data-action="customer-delete"]');
+        await page.waitForSelector('#confirm-overlay.show');
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.querySelector('.customer-card[data-customer-id="c-yamada"]'));
+        expect(await dbCounts()).toMatchObject({ customers: 1, records: 0, media: 0 });
+        expect(await page.$$eval('.customer-card', els => els.map(e => e.dataset.customerId))).toEqual(['c-suzuki']);
+    });
+
+    test.each(['customers', 'treatment_records', 'media'])(
+        'BUG-D2: 顧客の削除が途中（%s の削除）で失敗したら、何も消えない（1つのトランザクション）',
+        async (storeName) => {
+            await openFreshPage();
+            await importJson(dataWithCustomerPhoto());
+            await failDeleteOn(storeName);
+            const deleting = page.evaluate(() => deleteCustomer('c-yamada'));
+            await page.waitForSelector('#confirm-overlay.show');
+            await page.click('#confirm-ok');
+            await deleting;
+            await waitToast('削除に失敗しました');
+            expect(await dbCounts()).toMatchObject({ customers: 2, records: 1, media: 4 });
+        }
+    );
+
+    test('BUG-D3: 施術記録の削除が途中で失敗したら、記録も写真も消えない（1つのトランザクション）', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await selectCustomerByName('山田');
+        await failDeleteOn('treatment_records');
+        await page.click('#recent-records-list [data-action="record-delete"]');
+        await page.waitForSelector('#confirm-overlay.show');
+        await page.click('#confirm-ok');
+        await waitToast('削除に失敗しました');
+        expect(await dbCounts()).toMatchObject({ customers: 2, records: 1, media: 3 });
+    });
+
+    test('BUG-D4: 施術記録を消すと、その記録の写真も消え、直近の記録から外れる', async () => {
+        await openFreshPage();
+        await importJson(validData());
+        await selectCustomerByName('山田');
+        await page.click('#recent-records-list [data-action="record-delete"]');
+        await page.waitForSelector('#confirm-overlay.show');
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => document.querySelectorAll('#recent-records-list .recent-record-card').length === 0);
+        expect(await dbCounts()).toMatchObject({ customers: 2, records: 0, media: 0 });
+    });
+
     test('BUG-R1-3: 確認の間に別タブで親の顧客が消えたら、インポートは何も書き込まず失敗する', async () => {
         await openFreshPage();
         const base = validData();

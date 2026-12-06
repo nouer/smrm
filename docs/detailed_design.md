@@ -67,7 +67,9 @@
 | `saveMedia(mediaRecord)` | メディア保存 | `media` |
 | `getMediaByParent(parentId)` | 親ID別メディア取得 | `media` |
 | `deleteMedia(mediaId)` | メディア削除 | `media` |
-| `deleteMediaByParent(parentId)` | 親ID別メディア全削除 | `media` |
+| `enqueueMediaDeleteByParent(tx, parentId, parentType)` | 親（種類と id の組）の写真の削除を、渡したトランザクションへ積む | `media` |
+| `enqueueRecordDelete(tx, recordId)` | 施術記録とその写真の削除を、渡したトランザクションへ積む | `treatment_records`・`media` |
+| `enqueueCustomerDelete(tx, customerId)` | 顧客・その顧客の施術記録・写真の削除を、渡したトランザクションへ積む。顧客の削除と記録の削除はこれを `runWriteTx` の1つのトランザクションで実行し、途中で失敗したら何も消さない | `customers`・`treatment_records`・`media` |
 
 ### 2.3 設定操作関数
 
