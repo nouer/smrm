@@ -1064,15 +1064,29 @@ describe('ユースケースE2E: smrm', () => {
             // 保存してから表示に当てる（同じ処理の中で続けて行う）。DB に入るまで待つ
             await waitSetting('display_settings', v => !!v && v.fields.treatment.bodyCondition === false);
 
-            // 施術記録タブで体調レベルセクションが非表示
+            // 施術記録タブの入力欄と、記録の編集画面の欄が、要素として在って、しかも見えない
             await clickTab('treatment');
 
-            const bodyCondHidden = await page.evaluate(() => {
-                const el = document.querySelector('[data-field-key="treatment.bodyCondition"]');
-                if (!el) return true;
-                return el.classList.contains('field-hidden');
+            const state = await page.evaluate(() => {
+                const shown = (el) => !!el && el.getClientRects().length > 0;
+                const inForm = document.querySelector('#tab-treatment [data-field-key="treatment.bodyCondition"]');
+                const inEdit = document.querySelector('#edit-record-overlay [data-field-key="treatment.bodyCondition"]');
+                return {
+                    inFormExists: !!inForm,
+                    inFormHidden: !!inForm && getComputedStyle(inForm).display === 'none',
+                    inEditExists: !!inEdit,
+                    inEditHidden: !!inEdit && getComputedStyle(inEdit).display === 'none',
+                    painShown: shown(document.getElementById('input-pain-level')),
+                    areasShown: shown(document.getElementById('body-areas-grid')),
+                    notesShown: shown(document.getElementById('input-condition-notes')),
+                    // 施術記録の欄が見えていること（タブ自体が隠れていて「見えない」になっていないこと）
+                    chiefShown: shown(document.getElementById('input-chief-complaint'))
+                };
             });
-            expect(bodyCondHidden).toBe(true);
+            expect(state).toEqual({
+                inFormExists: true, inFormHidden: true, inEditExists: true, inEditHidden: true,
+                painShown: false, areasShown: false, notesShown: false, chiefShown: true
+            });
         });
 
         test('UC5-04: 全フィールド表示に復元', async () => {

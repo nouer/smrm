@@ -127,24 +127,24 @@
                 <!-- 前回施術後メモ参照 -->
                 <div id="prev-after-notes-hint" class="prev-plan-hint" style="display:none;"></div>
             </div>
-            <!-- 施術メニュー・時間 -->
-            <div class="card">
+            <!-- 施術メニュー・時間（中の項目が全部隠れたらカードごと隠す: data-field-group） -->
+            <div class="card" data-field-group>
                 <h3>施術メニュー</h3>
                 <div class="form-row">
-                    <div class="form-group">
+                    <div class="form-group" data-field-key="treatment.menu">
                         <label>施術メニュー</label>
                         <select id="input-treatment-menu">
                             <option value="">選択してください</option>
                         </select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group" data-field-key="treatment.duration">
                         <label>施術時間（分）</label>
                         <input type="number" id="input-duration" min="1" max="480" placeholder="60" autocomplete="off">
                     </div>
                 </div>
             </div>
             <!-- 体調レベル入力 -->
-            <div class="card">
+            <div class="card" data-field-key="treatment.bodyCondition">
                 <h3>体調レベル</h3>
                 <div class="body-condition-grid">
                     <div class="form-group">
@@ -505,33 +505,40 @@
                     </div>
                 </div>
                 <div class="form-row">
-                    <div class="form-group">
+                    <div class="form-group" data-field-key="treatment.menu">
                         <label>施術メニュー</label>
                         <select id="edit-treatment-menu">
                             <option value="">選択してください</option>
                         </select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group" data-field-key="treatment.duration">
                         <label>施術時間（分）</label>
                         <input type="number" id="edit-duration" min="1" max="480" autocomplete="off">
                     </div>
                 </div>
-                <h4>体調レベル</h4>
-                <div class="body-condition-grid">
-                    <div class="form-group">
-                        <label>痛み (0-10)</label>
-                        <input type="number" id="edit-pain-level" min="0" max="10" autocomplete="off">
+                <div class="form-section" data-field-key="treatment.bodyCondition">
+                    <h4>体調レベル</h4>
+                    <div class="body-condition-grid">
+                        <div class="form-group">
+                            <label>痛み (0-10)</label>
+                            <input type="number" id="edit-pain-level" min="0" max="10" autocomplete="off">
+                        </div>
+                        <div class="form-group">
+                            <label>凝り (0-10)</label>
+                            <input type="number" id="edit-stiffness-level" min="0" max="10" autocomplete="off">
+                        </div>
+                        <div class="form-group">
+                            <label>疲労 (0-10)</label>
+                            <input type="number" id="edit-fatigue-level" min="0" max="10" autocomplete="off">
+                        </div>
                     </div>
                     <div class="form-group">
-                        <label>凝り (0-10)</label>
-                        <input type="number" id="edit-stiffness-level" min="0" max="10" autocomplete="off">
-                    </div>
-                    <div class="form-group">
-                        <label>疲労 (0-10)</label>
-                        <input type="number" id="edit-fatigue-level" min="0" max="10" autocomplete="off">
+                        <label>気になる部位</label>
+                        <!-- 選択肢は新規入力の #body-areas-grid から写す（一覧を1か所に保つ） -->
+                        <div class="body-areas-grid" id="edit-body-areas-grid"></div>
                     </div>
                 </div>
-                <div class="form-section">
+                <div class="form-section" data-field-key="treatment.photo">
                     <h4>写真添付</h4>
                     <div class="media-attach-area" id="edit-record-media-area" data-staging-key="edit_treatment_record" data-message-id="record-message">
                         <div class="media-drop-zone">

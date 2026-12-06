@@ -694,4 +694,238 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(urls.length).toBeGreaterThan(0);
         expect(urls.filter(u => u.includes('notify') || u.includes('sample_data') || u.includes('?'))).toEqual([]);
     });
+
+    // ============================================================
+    // 表示設定で隠した記録の項目・編集画面の「気になる部位」
+    // ============================================================
+
+    /** IndexedDB から記録を直接読む（アプリの関数を通さない） */
+    const readRecord = (id) => page.evaluate((rid) => new Promise((res, rej) => {
+        const r = indexedDB.open('smrm_db');
+        r.onsuccess = () => {
+            const g = r.result.transaction('treatment_records', 'readonly').objectStore('treatment_records').get(rid);
+            g.onsuccess = () => res(g.result);
+            g.onerror = () => rej(g.error);
+        };
+        r.onerror = () => rej(r.error);
+    }), id);
+
+    /** 記録が条件を満たすまで、期限つきで読み直す */
+    const waitRecord = async (id, pred, timeout = 10000) => {
+        const deadline = Date.now() + timeout;
+        let last;
+        for (;;) {
+            last = await readRecord(id);
+            if (pred(last)) return last;
+            if (Date.now() > deadline) throw new Error(`${id} が ${timeout}ms で期待の値にならない: ${JSON.stringify(last)}`);
+            // 読み直す間隔（結果を待つ固定の待ちではなく、期限つきの読み直し）
+            await new Promise(r => setTimeout(r, 100));
+        }
+    };
+
+    /** 表示設定の記録の項目を切り替え、DB に入って画面に当たるまで待つ */
+    async function setTreatmentFieldVisible(name, visible) {
+        await clickTab('settings');
+        await page.evaluate((n, v) => {
+            const cb = document.querySelector(`[data-display-key="fields.treatment.${n}"]`);
+            if (cb.checked !== v) cb.click();
+        }, name, visible);
+        await page.waitForFunction((n, v) => {
+            const els = document.querySelectorAll(`[data-field-key="treatment.${n}"]`);
+            return els.length > 0 && [...els].every(el => el.classList.contains('field-hidden') === !v);
+        }, {}, name, visible);
+    }
+
+    const recordWithAll = () => ({
+        ...validData(),
+        treatmentMenus: [{ id: 'm1', name: '全身もみほぐし', defaultDuration: 60, sortOrder: 0 }],
+        treatmentRecords: [{
+            id: 'r-1', customerId: 'c-yamada', visitedAt: '2026-01-02T03:04:05.000Z', chiefComplaint: '肩こり',
+            treatmentMenuId: 'm1', treatmentMenu: '全身もみほぐし', duration: 45,
+            // stiffnessLevel を持たない記録と、選択肢に無い部位（取り込みで入りうる）
+            bodyCondition: { painLevel: 7, fatigueLevel: 3, areas: ['首', '腰', '古傷'], notes: '寝不足' }
+        }]
+    });
+
+    /** 編集画面をキャンセルで閉じる（確認で「閉じる」を押す） */
+    async function cancelEdit() {
+        await page.click('#edit-record-cancel');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+    }
+
+    const TREATMENT_INPUTS = {
+        menu: { form: ['#input-treatment-menu'], edit: ['#edit-treatment-menu'] },
+        duration: { form: ['#input-duration'], edit: ['#edit-duration'] },
+        bodyCondition: {
+            form: ['#input-pain-level', '#input-stiffness-level', '#input-fatigue-level', '#body-areas-grid', '#input-condition-notes'],
+            edit: ['#edit-pain-level', '#edit-stiffness-level', '#edit-fatigue-level', '#edit-body-areas-grid']
+        },
+        photo: { form: ['#record-media-area'], edit: ['#edit-record-media-area'] }
+    };
+
+    /** 欄が見えているか（要素が無いときは null を返し、「無いから見えない」で通さない） */
+    const shownMap = (selectors) => page.evaluate((sels) => Object.fromEntries(sels.map(s => {
+        const el = document.querySelector(s);
+        return [s, el ? el.getClientRects().length > 0 : null];
+    })), selectors);
+
+    for (const name of Object.keys(TREATMENT_INPUTS)) {
+        test(`BUG-F1-${name}: 表示設定で隠した記録の項目（${name}）は、新規入力と編集画面の両方で消え、戻すと出る`, async () => {
+            await openFreshPage();
+            await importJson(recordWithAll());
+            const { form, edit } = TREATMENT_INPUTS[name];
+
+            await setTreatmentFieldVisible(name, false);
+            await selectCustomerByName('山田');
+            expect(await shownMap(form)).toEqual(Object.fromEntries(form.map(s => [s, false])));
+            // 主訴の欄は見えている（タブごと隠れているのではない）
+            expect(await shownMap(['#input-chief-complaint'])).toEqual({ '#input-chief-complaint': true });
+
+            await page.click('#recent-records-list [data-action="record-edit"]');
+            await page.waitForSelector('#edit-record-overlay.show');
+            expect(await shownMap(edit)).toEqual(Object.fromEntries(edit.map(s => [s, false])));
+            expect(await shownMap(['#edit-chief-complaint'])).toEqual({ '#edit-chief-complaint': true });
+            await cancelEdit();
+
+            await setTreatmentFieldVisible(name, true);
+            await clickTab('treatment');
+            expect(await shownMap(form)).toEqual(Object.fromEntries(form.map(s => [s, true])));
+        });
+    }
+
+    test('BUG-F1-menu-card: 施術メニューと施術時間を両方隠すと、見出しだけのカードも残らない', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        await setTreatmentFieldVisible('menu', false);
+        await setTreatmentFieldVisible('duration', false);
+        await selectCustomerByName('山田');
+        const cardShown = await page.evaluate(() => {
+            const card = document.getElementById('input-treatment-menu').closest('.card');
+            return card.getClientRects().length > 0;
+        });
+        expect(cardShown).toBe(false);
+    });
+
+    test('BUG-F1-keep: 編集で隠れている項目は、元の値のまま保存される（写真も消えない）', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        const before = await readRecord('r-1');
+        for (const name of Object.keys(TREATMENT_INPUTS)) await setTreatmentFieldVisible(name, false);
+        // 隠す前に入っていた削除予定などに頼らないよう、編集画面を開き直して主訴だけ変える
+        await selectCustomerByName('山田');
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForSelector('#edit-record-overlay.show');
+        // 隠れた欄に入っている値が保存されないこと（画面の値ではなく元の値が残ること）も見る
+        await page.evaluate(() => {
+            document.getElementById('edit-treatment-menu').value = '';
+            document.getElementById('edit-duration').value = '120';
+            document.getElementById('edit-pain-level').value = '0';
+            document.querySelectorAll('#edit-body-areas-grid input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+            document.getElementById('edit-chief-complaint').value = '肩こり（編集後）';
+        });
+        await page.click('#edit-record-save');
+        const after = await waitRecord('r-1', r => r.chiefComplaint === '肩こり（編集後）');
+        expect({
+            treatmentMenuId: after.treatmentMenuId, treatmentMenu: after.treatmentMenu,
+            duration: after.duration, bodyCondition: after.bodyCondition
+        }).toEqual({
+            treatmentMenuId: before.treatmentMenuId, treatmentMenu: before.treatmentMenu,
+            duration: before.duration, bodyCondition: before.bodyCondition
+        });
+        expect((await dbCounts()).media).toBe(3);
+    });
+
+    test('BUG-F1-new: 新規入力で隠れている項目は、隠す前に入れた値を保存しない', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        await selectCustomerByName('鈴木');
+        // 見えているうちに値を入れてから隠す
+        await page.select('#input-treatment-menu', 'm1');
+        await page.$eval('#input-duration', el => { el.value = '30'; });
+        await page.$eval('#input-pain-level', el => { el.value = '8'; el.dispatchEvent(new Event('input')); });
+        await page.click('#body-areas-grid input[value="腰"]');
+        await page.type('#input-condition-notes', '隠す前のメモ');
+        await page.type('#input-chief-complaint', '隠した項目の新規');
+        const photoInput = await page.$('#record-media-area .media-file-input');
+        await photoInput.uploadFile(writeTmp('new-hidden.png', Buffer.from(PNG_B64, 'base64')));
+        await page.waitForFunction(() => document.querySelectorAll('#record-media-area .media-thumb-item').length === 1);
+        for (const name of ['menu', 'duration', 'bodyCondition', 'photo']) await setTreatmentFieldVisible(name, false);
+        await clickTab('treatment');
+        await page.click('#save-record-btn');
+        await waitToast('施術記録を保存しました');
+        const saved = await page.evaluate(() => new Promise((res, rej) => {
+            const r = indexedDB.open('smrm_db');
+            r.onsuccess = () => {
+                const g = r.result.transaction('treatment_records', 'readonly').objectStore('treatment_records').getAll();
+                g.onsuccess = () => res(g.result.find(x => x.chiefComplaint === '隠した項目の新規'));
+                g.onerror = () => rej(g.error);
+            };
+            r.onerror = () => rej(r.error);
+        }));
+        expect({
+            treatmentMenuId: saved.treatmentMenuId, treatmentMenu: saved.treatmentMenu, duration: saved.duration,
+            bodyCondition: saved.bodyCondition
+        }).toEqual({
+            treatmentMenuId: null, treatmentMenu: null, duration: null,
+            bodyCondition: { painLevel: 0, stiffnessLevel: 0, fatigueLevel: 0, areas: [], notes: null }
+        });
+        // 取り込んだ3枚だけ。隠す前に選んだ写真は保存されない
+        expect((await dbCounts()).media).toBe(3);
+    });
+
+    test('BUG-F2: 編集画面で「気になる部位」を直せる（新規入力と同じ16の選択肢・選択肢に無い部位は残す）', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        await selectCustomerByName('山田');
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForSelector('#edit-record-overlay.show');
+
+        const grids = await page.evaluate(() => {
+            const values = (sel) => [...document.querySelectorAll(`${sel} input[type="checkbox"]`)].map(cb => cb.value);
+            const checked = (sel) => [...document.querySelectorAll(`${sel} input[type="checkbox"]:checked`)].map(cb => cb.value);
+            return { form: values('#body-areas-grid'), edit: values('#edit-body-areas-grid'), editChecked: checked('#edit-body-areas-grid') };
+        });
+        expect(grids.form).toHaveLength(16);
+        expect(grids.edit).toEqual(grids.form);
+        expect(grids.editChecked).toEqual(['首', '腰']);
+
+        await page.click('#edit-body-areas-grid input[value="首"]');
+        await page.click('#edit-body-areas-grid input[value="右肩"]');
+        await page.click('#edit-record-save');
+        const after = await waitRecord('r-1', r => r.bodyCondition.areas.includes('右肩'));
+        expect(after.bodyCondition.areas).toEqual(['右肩', '腰', '古傷']);
+        // 部位以外の体調の値は変わらない
+        expect(after.bodyCondition.painLevel).toBe(7);
+        expect(after.bodyCondition.notes).toBe('寝不足');
+
+        // 開き直すと、保存した値が反映されている
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        await page.waitForFunction(() => !document.getElementById('edit-record-save').disabled);
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForSelector('#edit-record-overlay.show');
+        const checkedAgain = await page.$$eval('#edit-body-areas-grid input[type="checkbox"]:checked', els => els.map(e => e.value));
+        expect(checkedAgain).toEqual(['右肩', '腰']);
+    });
+
+    test('BUG-F2b: 別の記録を開くと、前の記録の部位のチェックが残らない', async () => {
+        await openFreshPage();
+        const data = recordWithAll();
+        data.treatmentRecords.push({ id: 'r-2', customerId: 'c-yamada', visitedAt: '2026-01-01T03:04:05.000Z', chiefComplaint: '腰痛', bodyCondition: { painLevel: 1, areas: [] } });
+        await importJson(data);
+        await selectCustomerByName('山田');
+        const editButtons = await page.$$('#recent-records-list [data-action="record-edit"]');
+        expect(editButtons.length).toBe(2);
+        await editButtons[0].click();
+        await page.waitForFunction(() => document.getElementById('edit-record-id').value === 'r-1');
+        await page.waitForSelector('#edit-record-overlay.show');
+        await cancelEdit();
+        await (await page.$$('#recent-records-list [data-action="record-edit"]'))[1].click();
+        await page.waitForFunction(() => document.getElementById('edit-record-id').value === 'r-2');
+        await page.waitForSelector('#edit-record-overlay.show');
+        const boxes = await page.$$eval('#edit-body-areas-grid input[type="checkbox"]', els => els.map(e => e.checked));
+        expect(boxes).toHaveLength(16);
+        expect(boxes.filter(Boolean)).toEqual([]);
+    });
 });

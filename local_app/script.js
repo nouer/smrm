@@ -1409,6 +1409,45 @@ function collectBodyAreas() {
     return areas;
 }
 
+/**
+ * 表示設定で隠れている項目か（画面で見えていない項目は、保存で値を変えない）。
+ * 要素が無い（旧い HTML がキャッシュに残っている）ときは隠れていない扱い
+ */
+function isFieldHiddenIn(rootId, fieldKey) {
+    const root = document.getElementById(rootId);
+    const el = root && root.querySelector(`[data-field-key="${fieldKey}"]`);
+    return !!el && el.classList.contains('field-hidden');
+}
+
+/** 編集画面の「気になる部位」の選択肢を、新規入力の #body-areas-grid から写す（一覧を index.html の1か所に保つ） */
+function initEditBodyAreasGrid() {
+    const source = document.getElementById('body-areas-grid');
+    const target = document.getElementById('edit-body-areas-grid');
+    if (!source || !target || target.querySelector('input[type="checkbox"]')) return;
+    source.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = cb.value;
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(' ' + cb.value));
+        target.appendChild(label);
+    });
+}
+
+/**
+ * 編集画面のチェックから部位を集める。選択肢に無い部位（取り込みで入ったもの）は、画面で直せないので元のまま後ろに残す
+ * @returns {string[]|null} 選択肢が画面に無いときは null（元の値を保つ）
+ */
+function collectEditBodyAreas(originalAreas) {
+    const boxes = [...document.querySelectorAll('#edit-body-areas-grid input[type="checkbox"]')];
+    if (boxes.length === 0) return null;
+    const choices = new Set(boxes.map(cb => cb.value));
+    const checked = boxes.filter(cb => cb.checked).map(cb => cb.value);
+    const others = (Array.isArray(originalAreas) ? originalAreas : []).filter(a => !choices.has(a));
+    return [...checked, ...others];
+}
+
 async function saveRecord_handler() {
     return runExclusive('save-record', 'save-record-btn', saveRecordInner);
 }
@@ -1424,16 +1463,20 @@ async function saveRecordInner() {
     const bodyFindings = document.getElementById('input-body-findings').value.trim();
     const treatmentContent = document.getElementById('input-treatment-content').value.trim();
     const afterNotes = document.getElementById('input-after-notes').value.trim();
+    // 表示設定で隠れている項目は、隠す前に入っていた値を保存しない（見えていない値を記録へ入れない）
+    const hidden = (name) => isFieldHiddenIn('tab-treatment', `treatment.${name}`);
     const menuSelect = document.getElementById('input-treatment-menu');
-    const treatmentMenuId = menuSelect.value || null;
-    const treatmentMenu = menuSelect.selectedIndex > 0 ? menuSelect.options[menuSelect.selectedIndex].textContent : null;
-    const duration = document.getElementById('input-duration').value;
+    const menuHidden = hidden('menu');
+    const treatmentMenuId = menuHidden ? null : (menuSelect.value || null);
+    const treatmentMenu = !menuHidden && menuSelect.selectedIndex > 0 ? menuSelect.options[menuSelect.selectedIndex].textContent : null;
+    const duration = hidden('duration') ? '' : document.getElementById('input-duration').value;
 
-    const painLevel = document.getElementById('input-pain-level').value;
-    const stiffnessLevel = document.getElementById('input-stiffness-level').value;
-    const fatigueLevel = document.getElementById('input-fatigue-level').value;
-    const areas = collectBodyAreas();
-    const conditionNotes = document.getElementById('input-condition-notes').value.trim() || null;
+    const conditionHidden = hidden('bodyCondition');
+    const painLevel = conditionHidden ? 0 : document.getElementById('input-pain-level').value;
+    const stiffnessLevel = conditionHidden ? 0 : document.getElementById('input-stiffness-level').value;
+    const fatigueLevel = conditionHidden ? 0 : document.getElementById('input-fatigue-level').value;
+    const areas = conditionHidden ? [] : collectBodyAreas();
+    const conditionNotes = conditionHidden ? null : (document.getElementById('input-condition-notes').value.trim() || null);
 
     const recordValidation = validateTreatmentRecord({
         chiefComplaint, bodyFindings, treatmentContent, afterNotes
@@ -1483,7 +1526,8 @@ async function saveRecordInner() {
     try {
         await runWriteTx([TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
             tx.objectStore(TREATMENT_RECORDS_STORE).add(record);
-            enqueueMediaChanges(tx, record.id, 'treatment_record', 'treatment_record');
+            // 写真が隠れているときは、隠す前に選んだ写真も保存しない
+            if (!hidden('photo')) enqueueMediaChanges(tx, record.id, 'treatment_record', 'treatment_record');
         });
         clearMediaStaging('treatment_record');
         showMessage('record-message', '施術記録を保存しました', 'success');
@@ -1672,6 +1716,10 @@ async function openEditRecord(recordId) {
     document.getElementById('edit-pain-level').value = bc.painLevel != null ? bc.painLevel : '';
     document.getElementById('edit-stiffness-level').value = bc.stiffnessLevel != null ? bc.stiffnessLevel : '';
     document.getElementById('edit-fatigue-level').value = bc.fatigueLevel != null ? bc.fatigueLevel : '';
+    const recordAreas = new Set(Array.isArray(bc.areas) ? bc.areas : []);
+    document.querySelectorAll('#edit-body-areas-grid input[type="checkbox"]').forEach(cb => {
+        cb.checked = recordAreas.has(cb.value);
+    });
 
     // 写真読み込み
     clearMediaStaging('edit_treatment_record');
@@ -1707,6 +1755,15 @@ async function saveEditRecordInner() {
     const stiffnessLevel = document.getElementById('edit-stiffness-level').value;
     const fatigueLevel = document.getElementById('edit-fatigue-level').value;
 
+    // 表示設定で隠れている項目は、画面の値を使わず元の記録の値をそのまま保つ
+    const hidden = (name) => isFieldHiddenIn('edit-record-overlay', `treatment.${name}`);
+    const menuHidden = hidden('menu');
+    const durationHidden = hidden('duration');
+    const conditionHidden = hidden('bodyCondition');
+    const photoHidden = hidden('photo');
+    const originalCondition = original.bodyCondition || {};
+    const editedAreas = conditionHidden ? null : collectEditBodyAreas(originalCondition.areas);
+
     const recordValidation = validateTreatmentRecord({
         chiefComplaint, bodyFindings, treatmentContent, afterNotes
     });
@@ -1715,10 +1772,23 @@ async function saveEditRecordInner() {
         return;
     }
 
-    const durationError = validateDuration(duration);
-    if (durationError) {
-        showMessage(null, durationError, 'error');
-        return;
+    if (!conditionHidden) {
+        // 新規保存と同じ検証（部位は取り込みとも同じ規則）
+        const conditionValidation = validateBodyCondition({
+            painLevel, stiffnessLevel, fatigueLevel, areas: editedAreas
+        });
+        if (!conditionValidation.valid) {
+            showMessage(null, conditionValidation.errors[0], 'error');
+            return;
+        }
+    }
+
+    if (!durationHidden) {
+        const durationError = validateDuration(duration);
+        if (durationError) {
+            showMessage(null, durationError, 'error');
+            return;
+        }
     }
 
     const updated = {
@@ -1728,23 +1798,30 @@ async function saveEditRecordInner() {
         bodyFindings: bodyFindings || null,
         treatmentContent: treatmentContent || null,
         afterNotes: afterNotes || null,
-        treatmentMenuId,
-        treatmentMenu,
-        duration: duration ? Number(duration) : null,
-        bodyCondition: {
-            painLevel: painLevel !== '' ? Number(painLevel) : (original.bodyCondition || {}).painLevel || 0,
-            stiffnessLevel: stiffnessLevel !== '' ? Number(stiffnessLevel) : (original.bodyCondition || {}).stiffnessLevel || 0,
-            fatigueLevel: fatigueLevel !== '' ? Number(fatigueLevel) : (original.bodyCondition || {}).fatigueLevel || 0,
-            areas: (original.bodyCondition || {}).areas || [],
-            notes: (original.bodyCondition || {}).notes || null
-        },
         updatedAt: new Date().toISOString()
     };
+    if (!menuHidden) {
+        updated.treatmentMenuId = treatmentMenuId;
+        updated.treatmentMenu = treatmentMenu;
+    }
+    if (!durationHidden) {
+        updated.duration = duration ? Number(duration) : null;
+    }
+    if (!conditionHidden) {
+        updated.bodyCondition = {
+            painLevel: painLevel !== '' ? Number(painLevel) : originalCondition.painLevel || 0,
+            stiffnessLevel: stiffnessLevel !== '' ? Number(stiffnessLevel) : originalCondition.stiffnessLevel || 0,
+            fatigueLevel: fatigueLevel !== '' ? Number(fatigueLevel) : originalCondition.fatigueLevel || 0,
+            areas: editedAreas || originalCondition.areas || [],
+            notes: originalCondition.notes || null
+        };
+    }
 
     try {
         await runWriteTx([TREATMENT_RECORDS_STORE, MEDIA_STORE], (tx) => {
             tx.objectStore(TREATMENT_RECORDS_STORE).put(updated);
-            enqueueMediaChanges(tx, id, 'treatment_record', 'edit_treatment_record');
+            // 写真が隠れているときは、画面で触れないので写真を変えない
+            if (!photoHidden) enqueueMediaChanges(tx, id, 'treatment_record', 'edit_treatment_record');
         });
         clearMediaStaging('edit_treatment_record');
         document.getElementById('edit-record-overlay').classList.remove('show');
@@ -2635,6 +2712,12 @@ function applyDisplaySettings(settings) {
             });
         }
     }
+    // 中の項目が全部隠れたまとまり（見出しだけのカード）も隠す
+    document.querySelectorAll('[data-field-group]').forEach(group => {
+        const fields = group.querySelectorAll('[data-field-key]');
+        const allHidden = fields.length > 0 && [...fields].every(el => el.classList.contains('field-hidden'));
+        group.classList.toggle('field-hidden', allHidden);
+    });
 }
 
 function collectDisplaySettingsFromUI() {
@@ -2742,6 +2825,7 @@ async function initApp() {
     // Phase 2: Phase 1の結果に依存する同期処理
     initMenuDropdownDurationSync('input-treatment-menu', 'input-duration');
     initMenuDropdownDurationSync('edit-treatment-menu', 'edit-duration');
+    initEditBodyAreasGrid();
 
     // フォームハンドラのセットアップ
     document.getElementById('save-record-btn').addEventListener('click', saveRecord_handler);
