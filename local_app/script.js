@@ -932,8 +932,8 @@ async function selectCustomer(customerId) {
     await loadRecentRecords();
     await showPrevAfterNotesHint();
 
-    const treatmentBtn = document.querySelector('#tab-nav button[data-tab="treatment"]');
-    if (treatmentBtn) treatmentBtn.click();
+    // 施術タブへ切り替え、その描き直し（直近の記録・前回メモ）を終えてから印を進める
+    await switchTab('treatment');
     markRendered(document.body, 'customerSelectSeq');
 }
 
@@ -1815,18 +1815,27 @@ async function showPrevAfterNotesHint() {
 // ===== タブナビゲーション =====
 
 function initTabs() {
-    const buttons = document.querySelectorAll('#tab-nav button');
-    buttons.forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const tabId = btn.dataset.tab;
-            buttons.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
-            document.getElementById(`tab-${tabId}`).classList.add('active');
-            if (tabId === 'treatment' && selectedCustomerId) await refreshTreatmentTab();
-            if (tabId === 'history' && selectedCustomerId) await loadHistory();
-        });
+    document.querySelectorAll('#tab-nav button').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
+}
+
+/**
+ * タブを切り替え、そのタブの描き直しを終えるまで待つ。終えたら body の tabSwitchSeq を進める
+ * @param {string} tabId
+ */
+async function switchTab(tabId) {
+    const panel = document.getElementById(`tab-${tabId}`);
+    if (!panel) return;
+    document.querySelectorAll('#tab-nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
+    document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
+    panel.classList.add('active');
+    try {
+        if (tabId === 'treatment' && selectedCustomerId) await refreshTreatmentTab();
+        if (tabId === 'history' && selectedCustomerId) await loadHistory();
+    } finally {
+        markRendered(document.body, 'tabSwitchSeq');
+    }
 }
 
 // ===== 数値入力フォーカス時全選択 =====
@@ -2607,7 +2616,7 @@ function handleTabFromUrl() {
 async function refreshTreatmentTab() {
     if (!selectedCustomerId) return;
     await loadRecentRecords();
-    showPrevAfterNotesHint();
+    await showPrevAfterNotesHint();
 }
 
 // ============================================================

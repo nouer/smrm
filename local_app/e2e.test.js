@@ -137,14 +137,6 @@ describe('E2E Test: smrm App', () => {
     let uniqSeq = 0;
     const uniqName = (prefix) => `${prefix}${Date.now().toString(36)}${++uniqSeq}`;
 
-    /** タブを押し、そのタブが開くまで待つ */
-    const clickTab = async (tab) => {
-        // トーストがタブの上に重なってクリックを吸収しないよう、先に消す
-        await page.evaluate(() => { document.getElementById('toast-container').innerHTML = ''; });
-        await page.click(`.tab-nav button[data-tab="${tab}"]`);
-        await page.waitForSelector(`#tab-${tab}.active`, { timeout: 5000 });
-    };
-
     /** アプリが進める「描き終わり」の印（dataset の数）を読む */
     const readSeq = (selector, key) => page.$eval(selector, (el, k) => Number(el.dataset[k]) || 0, key);
 
@@ -152,6 +144,18 @@ describe('E2E Test: smrm App', () => {
         (sel, k, b) => (Number(document.querySelector(sel).dataset[k]) || 0) > b,
         { timeout: 10000 }, selector, key, before
     );
+
+    /** タブを押し、そのタブの描き直しが終わる（tabSwitchSeq が進む）まで待つ */
+    const clickTab = async (tab) => {
+        // トーストがタブの上に重なってクリックを吸収しないよう、先に消す
+        await page.evaluate(() => { document.getElementById('toast-container').innerHTML = ''; });
+        // タブの列は固定されない。下へ送られているとヘッダー（固定）の下に入り、押すとヘッダーに当たるので先頭へ戻す
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const before = await readSeq('body', 'tabSwitchSeq');
+        await page.click(`.tab-nav button[data-tab="${tab}"]`);
+        await waitSeqAbove('body', 'tabSwitchSeq', before);
+        await page.waitForSelector(`#tab-${tab}.active`, { timeout: 5000 });
+    };
 
     const waitForToast = (text, timeout = 10000) => page.waitForFunction(
         (t) => [...document.querySelectorAll('#toast-container .toast')].some(el => el.textContent.includes(t)),
@@ -658,5 +662,39 @@ describe('E2E Test: smrm App', () => {
         await selectCustomerByName(name);
         expect(await isVisible('#prev-after-notes-hint')).toBe(true);
         expect(await page.$eval('#prev-after-notes-hint', el => el.textContent)).toContain('次回は腰を重点的に');
+    });
+
+    // ============================================================
+    // 描き終わりの印（E2E が待つ手がかり）
+    // ============================================================
+    test('E2E-034: 顧客選択の印は、施術タブへの切り替えで描き直す直近の記録を待ってから進む', async () => {
+        await waitForApp();
+        const name = uniqName('印の順序');
+        await addCustomer(name);
+
+        // 2回目の直近の記録の描画（施術タブへの切り替えによるもの）を止めておく
+        await page.evaluate(() => {
+            const orig = window.loadRecentRecords;
+            window.__recentCalls = 0;
+            window.__releaseRecent = null;
+            const gate = new Promise(resolve => { window.__releaseRecent = resolve; });
+            window.loadRecentRecords = async (...args) => {
+                window.__recentCalls += 1;
+                if (window.__recentCalls === 2) await gate;
+                return orig(...args);
+            };
+        });
+        await clickTab('customers');
+        const before = await readSeq('body', 'customerSelectSeq');
+        await page.evaluate((n) => {
+            [...document.querySelectorAll('#customer-list .customer-card')].find(c => c.textContent.includes(n)).click();
+        }, name);
+        await page.waitForFunction(() => window.__recentCalls >= 2, { timeout: 10000 });
+
+        // 描画を止めている間は、印が進んでいない
+        expect(await readSeq('body', 'customerSelectSeq')).toBe(before);
+
+        await page.evaluate(() => window.__releaseRecent());
+        await waitSeqAbove('body', 'customerSelectSeq', before);
     });
 });

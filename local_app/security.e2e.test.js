@@ -105,18 +105,20 @@ describe('セキュリティ・不具合修正 E2E', () => {
         context = null;
     });
 
-    /** タブを押し、そのタブが開くまで待つ */
-    const clickTab = async (tab) => {
-        await page.evaluate((t) => document.querySelector(`#tab-nav button[data-tab="${t}"]`).click(), tab);
-        await page.waitForSelector(`#tab-${tab}.active`);
-    };
-
     /** アプリが進める「描き終わり」の印（dataset の数）を読む */
     const readSeq = (selector, key) => page.$eval(selector, (el, k) => Number(el.dataset[k]) || 0, key);
     const waitSeqAbove = (selector, key, before) => page.waitForFunction(
         (sel, k, b) => (Number(document.querySelector(sel).dataset[k]) || 0) > b,
         {}, selector, key, before
     );
+
+    /** タブを押し、そのタブの描き直しが終わる（tabSwitchSeq が進む）まで待つ */
+    const clickTab = async (tab) => {
+        const before = await readSeq('body', 'tabSwitchSeq');
+        await page.evaluate((t) => document.querySelector(`#tab-nav button[data-tab="${t}"]`).click(), tab);
+        await waitSeqAbove('body', 'tabSwitchSeq', before);
+        await page.waitForSelector(`#tab-${tab}.active`);
+    };
 
     const toasts = () => page.$$eval('#toast-container .toast', ts => ts.map(t => t.textContent.trim()));
 

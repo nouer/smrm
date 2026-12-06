@@ -164,7 +164,16 @@ describe('ユースケースE2E: smrm', () => {
     const clickTab = async (tabName) => {
         // トースト通知がz-index:10000でタブナビを覆い隠しクリックを吸収するため先にクリア
         await clearToasts();
+        // タブの列は固定されない。下へ送られているとヘッダー（固定）の下に入り、押すとヘッダーに当たるので先頭へ戻す
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const before = await page.$eval('body', el => Number(el.dataset.tabSwitchSeq) || 0);
         await page.click(`.tab-nav button[data-tab="${tabName}"]`);
+        // タブの描き直し（直近の記録・履歴）が終わると tabSwitchSeq が進む
+        await page.waitForFunction(
+            (b) => (Number(document.body.dataset.tabSwitchSeq) || 0) > b,
+            { timeout: 10000 },
+            before
+        );
         await page.waitForFunction(
             (name) => document.querySelector(`.tab-nav button[data-tab="${name}"]`).classList.contains('active'),
             { timeout: 5000 },
