@@ -122,7 +122,17 @@ npm test
 
 # E2Eテスト（Docker内で実行）
 docker compose run --rm smrm-test
+
+# 全テスト（ユニット＋E2E＋ユースケース。CI もこれを使う）
+bash scripts/test.sh
 ```
+
+### テスト用イメージの版の更新
+
+`Dockerfile` と `Dockerfile.test` の `FROM` は、タグに digest を添えて固定しています（`nginx:alpine@sha256:…`）。
+版を上げるときは、`docker pull nginx:alpine` と `docker pull node:18-alpine` のあとに `docker inspect --format '{{index .RepoDigests 0}}' <イメージ>` で新しい digest を読み、`FROM` の `@sha256:` 以降を書き換え、`bash scripts/test.sh` が通ったらコミットする流れです。
+CI の `.github/workflows/test.yml` の actions もコミット SHA で固定しているので、上げるときは `gh api repos/actions/checkout/git/ref/tags/<版>` で SHA を読み、行末のコメントの版と一緒に書き換えます。
+chromium などの apk のパッケージは、alpine の倉庫が古い版を消すので固定していません。回したときの版は `scripts/test.sh` のログの「ブラウザの版」で確かめられます。
 
 ---
 
