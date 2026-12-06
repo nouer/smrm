@@ -900,10 +900,21 @@ async function selectCustomer(customerId) {
 
     resetTreatmentForm();
     await loadRecentRecords();
-    showPrevAfterNotesHint();
+    await showPrevAfterNotesHint();
 
     const treatmentBtn = document.querySelector('#tab-nav button[data-tab="treatment"]');
     if (treatmentBtn) treatmentBtn.click();
+    markRendered(document.body, 'customerSelectSeq');
+}
+
+/**
+ * 描き終わりの印を1つ進める。E2E はこの数が増えるのを待つ（固定の時間で待たない）。表示には使わない
+ * @param {HTMLElement} el
+ * @param {string} key dataset のキー
+ */
+function markRendered(el, key) {
+    if (!el) return;
+    el.dataset[key] = String((Number(el.dataset[key]) || 0) + 1);
 }
 
 function deselectCustomer() {
@@ -1829,6 +1840,14 @@ async function loadHistory() {
     const paginationEl = document.getElementById('timeline-pagination');
     if (!container) return;
 
+    try {
+        await renderHistory(container, paginationEl);
+    } finally {
+        markRendered(container, 'renderSeq');
+    }
+}
+
+async function renderHistory(container, paginationEl) {
     try {
         const records = await getRecordsByCustomer(selectedCustomerId);
 

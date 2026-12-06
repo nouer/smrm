@@ -36,7 +36,11 @@ function httpGet(url) {
     });
 }
 
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+/**
+ * 「何も起きないこと」を確かめるためだけに使う固定の待ち（2重送信が後から書き込まないか等）。
+ * 起きることを待つときは使わない（条件で待つ）。使う所には1か所ずつ理由を書く
+ */
+const settleFor = (ms) => new Promise(r => setTimeout(r, ms));
 
 describe('セキュリティ・不具合修正 E2E', () => {
     let browser;
@@ -101,7 +105,18 @@ describe('セキュリティ・不具合修正 E2E', () => {
         context = null;
     });
 
-    const clickTab = (tab) => page.evaluate((t) => document.querySelector(`#tab-nav button[data-tab="${t}"]`).click(), tab);
+    /** タブを押し、そのタブが開くまで待つ */
+    const clickTab = async (tab) => {
+        await page.evaluate((t) => document.querySelector(`#tab-nav button[data-tab="${t}"]`).click(), tab);
+        await page.waitForSelector(`#tab-${tab}.active`);
+    };
+
+    /** アプリが進める「描き終わり」の印（dataset の数）を読む */
+    const readSeq = (selector, key) => page.$eval(selector, (el, k) => Number(el.dataset[k]) || 0, key);
+    const waitSeqAbove = (selector, key, before) => page.waitForFunction(
+        (sel, k, b) => (Number(document.querySelector(sel).dataset[k]) || 0) > b,
+        {}, selector, key, before
+    );
 
     const toasts = () => page.$$eval('#toast-container .toast', ts => ts.map(t => t.textContent.trim()));
 
@@ -170,12 +185,13 @@ describe('セキュリティ・不具合修正 E2E', () => {
             (n) => [...document.querySelectorAll('.customer-card')].some(c => c.textContent.includes(n)),
             {}, name
         );
+        const before = await readSeq('body', 'customerSelectSeq');
         await page.evaluate((n) => {
             [...document.querySelectorAll('.customer-card')].find(c => c.textContent.includes(n)).click();
         }, name);
-        await page.waitForFunction(() => document.getElementById('treatment-content').style.display !== 'none');
-        // 選択と施術タブへの切り替えで直近の記録を2回描くので、落ち着くまで待つ
-        await sleep(800);
+        // 選択は直近の記録・前回メモを描いてから施術タブへ切り替え、最後に印を進める
+        await waitSeqAbove('body', 'customerSelectSeq', before);
+        await page.waitForSelector('#tab-treatment.active');
     }
 
     // ============================================================
@@ -202,7 +218,9 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(msgs.join('\n')).toContain('customers[0]');
         expect(await dbCounts()).toEqual({ customers: 0, records: 0, media: 0, settings: 0 });
         await clickTab('customers');
-        await sleep(300);
+        // 一覧は空の表示になる。onerror を持つ img が DOM に無ければ、後からスクリプトが動くことも無い
+        await page.waitForSelector('#customer-list .empty-state');
+        expect(await page.$$eval('img[src="x"], img[onerror]', els => els.length)).toBe(0);
         expect(await page.evaluate(() => window.__x)).toEqual([]);
         expect(pageErrors).toEqual([]);
     });
@@ -264,10 +282,13 @@ describe('セキュリティ・不具合修正 E2E', () => {
             treatmentMenus: [{ id: 'm-1', name: evil, defaultDuration: 30 }]
         }));
         await selectCustomerByName('<img');
+        const before = await readSeq('#timeline-container', 'renderSeq');
         await clickTab('history');
-        await sleep(500);
+        await waitSeqAbove('#timeline-container', 'renderSeq', before);
+        expect(await page.$eval('#timeline-container', el => el.textContent)).toContain(evil);
         await clickTab('settings');
-        await sleep(300);
+        // HTML が文字として描かれていれば、onerror を持つ img は DOM に1つも無い（後からスクリプトが動く余地が無い）
+        expect(await page.$$eval('img[src="x"], img[onerror]', els => els.length)).toBe(0);
         expect(await page.evaluate(() => window.__x)).toEqual([]);
         expect(await page.$eval('#customer-list', el => el.textContent)).toContain(evil);
         expect(pageErrors).toEqual([]);
@@ -336,7 +357,9 @@ describe('セキュリティ・不具合修正 E2E', () => {
             btn.click(); btn.click(); btn.click();
         });
         await page.waitForFunction(() => !document.getElementById('customer-form-overlay').classList.contains('show'));
-        await sleep(800);
+        await page.waitForFunction(() => !document.getElementById('customer-form-save').disabled);
+        // 固定の待ちを残す: 2回目・3回目のクリックが「後から」書き込まないことを確かめる（何も起きないことは条件で待てない）
+        await settleFor(800);
         expect((await dbCounts()).customers).toBe(1);
     });
 
@@ -350,7 +373,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
             btn.click(); btn.click(); btn.click();
         });
         await waitToast('施術記録を保存しました');
-        await sleep(800);
+        // 固定の待ちを残す: 2回目・3回目のクリックが「後から」書き込まないことを確かめる（何も起きないことは条件で待てない）
+        await settleFor(800);
         expect((await dbCounts()).records).toBe(1);
     });
 
@@ -377,8 +401,9 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await waitToast('施術時間は1〜480の整数で入力してください');
         expect((await dbCounts()).records).toBe(0);
         await page.$eval('#input-duration', el => { el.value = '-5'; });
+        await page.evaluate(() => { document.getElementById('toast-container').innerHTML = ''; });
         await page.click('#save-record-btn');
-        await sleep(500);
+        await waitToast('施術時間は1〜480の整数で入力してください');
         expect((await dbCounts()).records).toBe(0);
         await page.$eval('#input-duration', el => { el.value = '60'; });
         await page.click('#save-record-btn');
@@ -425,7 +450,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.click('#edit-record-media-area .media-thumb-item[data-saved] .media-thumb-remove');
         await page.click('#edit-record-save');
         await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
-        await sleep(300);
+        await page.waitForFunction(() => !document.getElementById('edit-record-save').disabled);
         expect((await dbCounts()).media).toBe(2);
     });
 
@@ -581,7 +606,9 @@ describe('セキュリティ・不具合修正 E2E', () => {
             await fetch('/notify.html?_t=' + Date.now());
             await fetch('/manifest.json');
         });
-        await sleep(500);
+        // 固定の待ちを残す: Service Worker は応答を返したあと非同期にキャッシュへ入れる。
+        // 「入れないこと」を確かめるので、入れるなら入り終わる時間だけ置く（何も起きないことは条件で待てない）
+        await settleFor(500);
         const urls = await page.evaluate(async () => {
             const out = [];
             for (const name of await caches.keys()) {

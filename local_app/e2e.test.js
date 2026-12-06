@@ -1,6 +1,9 @@
 /**
  * e2e.test.js - シンプルカルテ管理 (smrm) E2Eテスト
  * Puppeteer で Docker ネットワーク内の nginx にアクセスしてテスト
+ *
+ * 各テストは自分で使う顧客・記録を作る（前のテストが作ったデータに頼らない）。
+ * 待ちは条件で待つ（固定の時間で待たない）。
  */
 const puppeteer = require('puppeteer');
 const fs = require('fs');
@@ -54,6 +57,7 @@ describe('E2E Test: smrm App', () => {
             for (let i = 0; i < 30; i++) {
                 ip = tryResolveIpv4();
                 if (ip) break;
+                // 名前の解決を1秒おきに試し直す間隔（結果を待つ固定の待ちではなく、30回で打ち切る再試行）
                 await new Promise(r => setTimeout(r, 1000));
             }
             if (!ip) {
@@ -129,6 +133,121 @@ describe('E2E Test: smrm App', () => {
         );
     };
 
+    /** テストごとに重ならない名前（前のテストのデータと取り違えない） */
+    let uniqSeq = 0;
+    const uniqName = (prefix) => `${prefix}${Date.now().toString(36)}${++uniqSeq}`;
+
+    /** タブを押し、そのタブが開くまで待つ */
+    const clickTab = async (tab) => {
+        // トーストがタブの上に重なってクリックを吸収しないよう、先に消す
+        await page.evaluate(() => { document.getElementById('toast-container').innerHTML = ''; });
+        await page.click(`.tab-nav button[data-tab="${tab}"]`);
+        await page.waitForSelector(`#tab-${tab}.active`, { timeout: 5000 });
+    };
+
+    /** アプリが進める「描き終わり」の印（dataset の数）を読む */
+    const readSeq = (selector, key) => page.$eval(selector, (el, k) => Number(el.dataset[k]) || 0, key);
+
+    const waitSeqAbove = (selector, key, before) => page.waitForFunction(
+        (sel, k, b) => (Number(document.querySelector(sel).dataset[k]) || 0) > b,
+        { timeout: 10000 }, selector, key, before
+    );
+
+    const waitForToast = (text, timeout = 10000) => page.waitForFunction(
+        (t) => [...document.querySelectorAll('#toast-container .toast')].some(el => el.textContent.includes(t)),
+        { timeout }, text
+    );
+
+    /** 顧客を登録し、一覧にカードが出るまで待つ */
+    const addCustomer = async (name, { allergy } = {}) => {
+        await clickTab('customers');
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay', { visible: true, timeout: 5000 });
+        await page.type('#input-customer-name', name);
+        if (allergy) {
+            await page.click('#add-allergy-btn');
+            await page.waitForSelector('#allergy-list-form .allergy-allergen', { timeout: 5000 });
+            await page.type('#allergy-list-form .allergy-allergen', allergy);
+        }
+        await page.click('#customer-form-save');
+        await page.waitForFunction(() => {
+            const overlay = document.querySelector('#customer-form-overlay');
+            return !overlay || window.getComputedStyle(overlay).display === 'none';
+        }, { timeout: 10000 });
+        // 保存はフォームを閉じてから一覧を描き直すので、カードが出るまで待つ
+        await page.waitForFunction(
+            (n) => [...document.querySelectorAll('#customer-list .customer-card')].some(c => c.textContent.includes(n)),
+            { timeout: 10000 }, name
+        );
+    };
+
+    /** 名前で顧客を選び、選択の描き終わり（施術タブへの切り替えまで）を待つ */
+    const selectCustomerByName = async (name) => {
+        await clickTab('customers');
+        const before = await readSeq('body', 'customerSelectSeq');
+        await page.evaluate((n) => {
+            const card = [...document.querySelectorAll('#customer-list .customer-card')]
+                .find(c => c.textContent.includes(n));
+            if (!card) throw new Error(`顧客カードが見つからない: ${n}`);
+            card.click();
+        }, name);
+        await waitSeqAbove('body', 'customerSelectSeq', before);
+        await page.waitForSelector('#tab-treatment.active', { timeout: 5000 });
+    };
+
+    /** 選んでいる顧客に施術記録を1件保存し、保存のトーストを待つ */
+    const saveRecord = async ({ chief, content, after } = {}) => {
+        await page.evaluate(() => { document.getElementById('toast-container').innerHTML = ''; });
+        if (chief) await page.type('#input-chief-complaint', chief);
+        if (content) await page.type('#input-treatment-content', content);
+        if (after) await page.type('#input-after-notes', after);
+        await page.click('#save-record-btn');
+        await waitForToast('施術記録を保存しました');
+    };
+
+    /** 顧客 id ごとの施術記録の件数（IndexedDB を直接見る） */
+    const countRecordsOf = (customerName) => page.evaluate(async (n) => {
+        const db = await new Promise((res, rej) => {
+            const r = indexedDB.open('smrm_db');
+            r.onsuccess = e => res(e.target.result);
+            r.onerror = e => rej(e.target.error);
+        });
+        const getAll = (store) => new Promise((res, rej) => {
+            const r = db.transaction(store, 'readonly').objectStore(store).getAll();
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+        });
+        const customer = (await getAll('customers')).find(c => c.name === n);
+        if (!customer) return -1;
+        return (await getAll('treatment_records')).filter(r => r.customerId === customer.id).length;
+    }, customerName);
+
+    /**
+     * ダウンロードを起こし、ファイルが書き終わるまで待ってパスを返す。
+     * ブラウザのダウンロードの進み具合のイベントで待つ（ファイルの有無を時間で見ない）
+     */
+    const downloadVia = async (dir, trigger, timeout = 30000) => {
+        fs.mkdirSync(dir, { recursive: true });
+        const session = await browser.target().createCDPSession();
+        try {
+            await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir, eventsEnabled: true });
+            let fileName = null;
+            const done = new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error(`ダウンロードが ${timeout}ms で終わらない`)), timeout);
+                session.on('Browser.downloadWillBegin', (e) => { fileName = e.suggestedFilename; });
+                session.on('Browser.downloadProgress', (e) => {
+                    if (e.state === 'completed') { clearTimeout(timer); resolve(); }
+                    if (e.state === 'canceled') { clearTimeout(timer); reject(new Error('ダウンロードが取り消された')); }
+                });
+            });
+            await trigger();
+            await done;
+            return `${dir}/${fileName}`;
+        } finally {
+            await session.detach();
+        }
+    };
+
     // ============================================================
     // 基本表示テスト
     // ============================================================
@@ -158,64 +277,57 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-003: 顧客を新規登録できる', async () => {
         await waitForApp();
+        const name = uniqName('テスト太郎');
 
-        // 新規顧客登録ボタンクリック
         await page.click('#add-customer-btn');
         await page.waitForSelector('#customer-form-overlay', { visible: true, timeout: 5000 });
 
-        // フォーム入力
-        await page.type('#input-customer-name', 'テスト太郎');
+        await page.type('#input-customer-name', name);
         await page.type('#input-customer-kana', 'てすと たろう');
         await page.select('#input-customer-gender', 'male');
         await page.type('#input-customer-phone', '090-1234-5678');
 
-        // 保存
         await page.click('#customer-form-save');
         await page.waitForFunction(() => {
             const overlay = document.querySelector('#customer-form-overlay');
             return !overlay || window.getComputedStyle(overlay).display === 'none';
         }, { timeout: 10000 });
 
-        // 顧客リストに表示されていることを確認
-        const customerText = await page.$eval('#customer-list', el => el.textContent);
-        expect(customerText).toContain('テスト太郎');
+        // 保存はフォームを閉じてから一覧を描き直すので、出るまで待つ
+        await page.waitForFunction(
+            (n) => document.querySelector('#customer-list').textContent.includes(n),
+            { timeout: 10000 }, name
+        );
+        expect(await countRecordsOf(name)).toBe(0);
     });
 
     test('E2E-004: 顧客検索ができる', async () => {
         await waitForApp();
+        const name = uniqName('検索対象');
+        await addCustomer(name);
 
-        // まず顧客が存在することを確認
-        await page.waitForFunction(() => {
-            const list = document.querySelector('#customer-list');
-            return list && list.children.length > 0;
-        }, { timeout: 10000 });
+        const visibleCards = () => page.evaluate(() =>
+            [...document.querySelectorAll('#customer-list .customer-card')]
+                .filter(c => c.style.display !== 'none')
+                .map(c => c.textContent));
 
-        // 検索入力
-        await page.type('#customer-search', 'テスト太郎');
-        await new Promise(r => setTimeout(r, 500));
+        // 検索は入力のたびに同期で絞り込む
+        await page.type('#customer-search', name);
+        const hits = await visibleCards();
+        expect(hits).toHaveLength(1);
+        expect(hits[0]).toContain(name);
 
-        // 検索結果にテスト太郎が表示されている
-        const customerText = await page.$eval('#customer-list', el => el.textContent);
-        expect(customerText).toContain('テスト太郎');
-
-        // 検索クリア
         await page.$eval('#customer-search', el => el.value = '');
         await page.type('#customer-search', 'ZZZZNOTEXIST');
-        await new Promise(r => setTimeout(r, 500));
-
-        // 存在しない検索で表示中の顧客カードが0件になる
-        // 注: フィルタは display:none で隠すだけなので、可視カードのみカウント
-        const visibleCount = await page.evaluate(() => {
-            const cards = document.querySelectorAll('#customer-list .customer-card');
-            return [...cards].filter(c => c.style.display !== 'none').length;
-        });
-        expect(visibleCount).toBe(0);
+        // 注: フィルタは display:none で隠すだけなので、可視カードのみ数える
+        expect(await visibleCards()).toHaveLength(0);
 
         // クリア
         await page.$eval('#customer-search', el => el.value = '');
         await page.evaluate(() => {
             document.querySelector('#customer-search').dispatchEvent(new Event('input'));
         });
+        expect((await visibleCards()).length).toBeGreaterThanOrEqual(1);
     });
 
     // ============================================================
@@ -223,39 +335,19 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-005: 施術記録を保存できる', async () => {
         await waitForApp();
+        const name = uniqName('記録保存');
+        await addCustomer(name);
+        await selectCustomerByName(name);
 
-        // 顧客を選択
-        await page.$eval('#customer-search', el => el.value = '');
-        await page.evaluate(() => {
-            document.querySelector('#customer-search').dispatchEvent(new Event('input'));
-        });
-        await new Promise(r => setTimeout(r, 500));
+        expect(await isVisible('#treatment-content')).toBe(true);
 
-        const firstCustomer = await page.$('#customer-list .customer-card');
-        if (firstCustomer) {
-            await firstCustomer.click();
-            await new Promise(r => setTimeout(r, 500));
-        }
+        await saveRecord({ chief: '肩こりがひどい', content: '全身もみほぐし60分' });
 
-        // 施術記録タブに切り替え
-        await page.click('.tab-nav button[data-tab="treatment"]');
-        await new Promise(r => setTimeout(r, 500));
-
-        // 施術内容が表示されていることを確認
-        const treatmentVisible = await isVisible('#treatment-content');
-        expect(treatmentVisible).toBe(true);
-
-        // 主訴を入力
-        await page.type('#input-chief-complaint', '肩こりがひどい');
-        await page.type('#input-treatment-content', '全身もみほぐし60分');
-
-        // 保存
-        await page.click('#save-record-btn');
-        await new Promise(r => setTimeout(r, 2000));
-
-        // 保存成功トースト
-        const messageText = await page.$eval('#toast-container', el => el.textContent);
-        expect(messageText).toContain('保存');
+        expect(await countRecordsOf(name)).toBe(1);
+        await page.waitForFunction(
+            () => document.querySelector('#recent-records-list').textContent.includes('肩こりがひどい'),
+            { timeout: 10000 }
+        );
     });
 
     // ============================================================
@@ -263,31 +355,19 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-006: 履歴タブにタイムラインが表示される', async () => {
         await waitForApp();
+        const name = uniqName('履歴表示');
+        await addCustomer(name);
+        await selectCustomerByName(name);
+        await saveRecord({ chief: '履歴に出る主訴' });
 
-        // 顧客を選択
-        await page.$eval('#customer-search', el => el.value = '');
-        await page.evaluate(() => {
-            document.querySelector('#customer-search').dispatchEvent(new Event('input'));
-        });
-        await new Promise(r => setTimeout(r, 500));
+        const before = await readSeq('#timeline-container', 'renderSeq');
+        await clickTab('history');
+        await waitSeqAbove('#timeline-container', 'renderSeq', before);
 
-        const firstCustomer = await page.$('#customer-list .customer-card');
-        if (firstCustomer) {
-            await firstCustomer.click();
-            await new Promise(r => setTimeout(r, 500));
-        }
-
-        // 履歴タブに切り替え
-        await page.click('.tab-nav button[data-tab="history"]');
-        await new Promise(r => setTimeout(r, 1000));
-
-        // 履歴コンテンツが表示されている
-        const historyVisible = await isVisible('#history-content');
-        expect(historyVisible).toBe(true);
-
-        // タイムラインコンテナが存在する
-        const timelineExists = await page.$('#timeline-container') !== null;
-        expect(timelineExists).toBe(true);
+        expect(await isVisible('#history-content')).toBe(true);
+        const entries = await page.$$eval('#timeline-container .timeline-entry', els => els.map(e => e.textContent));
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).toContain('履歴に出る主訴');
     });
 
     // ============================================================
@@ -297,11 +377,8 @@ describe('E2E Test: smrm App', () => {
         await waitForApp();
         pageErrors.length = 0;
 
-        // 全タブを巡回
-        const tabs = ['customers', 'treatment', 'history', 'settings'];
-        for (const tab of tabs) {
-            await page.click(`.tab-nav button[data-tab="${tab}"]`);
-            await new Promise(r => setTimeout(r, 500));
+        for (const tab of ['customers', 'treatment', 'history', 'settings']) {
+            await clickTab(tab);
         }
 
         expect(pageErrors.length).toBe(0);
@@ -312,8 +389,7 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-008: バージョン情報が表示される', async () => {
         await waitForApp();
-        await page.click('.tab-nav button[data-tab="settings"]');
-        await new Promise(r => setTimeout(r, 500));
+        await clickTab('settings');
 
         const versionInfo = await page.$eval('#app-version-info', el => el.textContent);
         expect(versionInfo.length).toBeGreaterThan(0);
@@ -347,21 +423,13 @@ describe('E2E Test: smrm App', () => {
             document.body.appendChild(spacer);
         });
 
-        // まずスクロールする
         await page.evaluate(() => window.scrollTo(0, 500));
-        await new Promise(r => setTimeout(r, 300));
+        await page.waitForFunction(() => window.scrollY > 0, { timeout: 5000 });
 
-        const scrollBefore = await page.evaluate(() => window.scrollY);
-        expect(scrollBefore).toBeGreaterThan(0);
-
-        // ヘッダークリック
+        // ヘッダークリック（なめらかに戻るので、先頭に着くまで待つ）
         await page.click('.app-header');
-        await new Promise(r => setTimeout(r, 500));
+        await page.waitForFunction(() => window.scrollY === 0, { timeout: 5000 });
 
-        const scrollAfter = await page.evaluate(() => window.scrollY);
-        expect(scrollAfter).toBe(0);
-
-        // スペーサー除去
         await page.evaluate(() => {
             const spacer = document.getElementById('e2e-scroll-spacer');
             if (spacer) spacer.remove();
@@ -373,39 +441,22 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-011: エクスポートでダウンロードが発生する', async () => {
         await waitForApp();
-        await page.click('.tab-nav button[data-tab="settings"]');
-        await new Promise(r => setTimeout(r, 500));
+        await clickTab('settings');
 
-        // ダウンロードを準備
-        const downloadPath = '/tmp/smrm_e2e_download';
-        if (!fs.existsSync(downloadPath)) fs.mkdirSync(downloadPath, { recursive: true });
-
-        const cdpSession = await page.createCDPSession();
-        await cdpSession.send('Page.setDownloadBehavior', {
-            behavior: 'allow',
-            downloadPath: downloadPath,
-        });
-
-        // エクスポートクリック
-        await page.click('#export-btn');
-        await new Promise(r => setTimeout(r, 3000));
-
-        // ダウンロードファイルが存在するか
-        const files = fs.readdirSync(downloadPath).filter(f => f.endsWith('.json'));
-        expect(files.length).toBeGreaterThanOrEqual(1);
-
-        // クリーンアップ
-        for (const f of files) {
-            try { fs.unlinkSync(`${downloadPath}/${f}`); } catch (e) {}
+        const file = await downloadVia('/tmp/smrm_e2e_download', () => page.click('#export-btn'));
+        try {
+            expect(file.endsWith('.json')).toBe(true);
+            const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+            expect(data.appName).toBe('smrm');
+        } finally {
+            try { fs.unlinkSync(file); } catch (e) { /* 無視 */ }
         }
     });
 
     test('E2E-012: エクスポートJSONの構造を検証', async () => {
         await waitForApp();
-        await page.click('.tab-nav button[data-tab="settings"]');
-        await new Promise(r => setTimeout(r, 500));
+        await clickTab('settings');
 
-        // ブラウザ内でエクスポートデータを取得
         const exportData = await page.evaluate(async () => {
             const openDB = () => new Promise((resolve, reject) => {
                 const req = indexedDB.open('smrm_db');
@@ -440,13 +491,12 @@ describe('E2E Test: smrm App', () => {
 
     test('E2E-PWA-002: Service Workerが登録される', async () => {
         await waitForApp();
-        await new Promise(r => setTimeout(r, 3000));
 
-        const swRegistered = await page.evaluate(async () => {
-            if (!('serviceWorker' in navigator)) return false;
-            const reg = await navigator.serviceWorker.getRegistration();
-            return !!reg;
-        });
+        // 登録が有効になるまで待つ（ready は有効な登録ができたときに解決する）
+        const swRegistered = await page.evaluate(() => Promise.race([
+            navigator.serviceWorker.ready.then(reg => !!reg),
+            new Promise(resolve => setTimeout(() => resolve(false), 30000))
+        ]));
         expect(swRegistered).toBe(true);
     });
 
@@ -464,10 +514,8 @@ describe('E2E Test: smrm App', () => {
         await waitForApp();
         pageErrors.length = 0;
 
-        const tabs = ['customers', 'treatment', 'history', 'settings'];
-        for (const tab of tabs) {
-            await page.click(`.tab-nav button[data-tab="${tab}"]`);
-            await new Promise(r => setTimeout(r, 500));
+        for (const tab of ['customers', 'treatment', 'history', 'settings']) {
+            await clickTab(tab);
         }
 
         expect(pageErrors).toHaveLength(0);
@@ -485,8 +533,7 @@ describe('E2E Test: smrm App', () => {
 
     test('E2E-PWA-006: 設定タブに「更新を確認」ボタンが表示される', async () => {
         await waitForApp();
-        await page.click('.tab-nav button[data-tab="settings"]');
-        await new Promise(r => setTimeout(r, 500));
+        await clickTab('settings');
 
         const checkUpdateBtn = await page.$('#check-update-btn');
         expect(checkUpdateBtn).not.toBeNull();
@@ -500,61 +547,47 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-020: モバイルビューポート(375x667)でレイアウトが崩れない', async () => {
         await page.setViewport({ width: 375, height: 667 });
-        await waitForApp();
+        try {
+            await waitForApp();
 
-        const headerVisible = await isVisible('.app-header');
-        expect(headerVisible).toBe(true);
+            expect(await isVisible('.app-header')).toBe(true);
+            expect(await isVisible('.tab-nav')).toBe(true);
 
-        const tabNavVisible = await isVisible('.tab-nav');
-        expect(tabNavVisible).toBe(true);
+            const tabCount = await page.$$eval('.tab-nav button', btns => btns.length);
+            expect(tabCount).toBe(4);
 
-        // タブボタンが全て表示される
-        const tabCount = await page.$$eval('.tab-nav button', btns => btns.length);
-        expect(tabCount).toBe(4);
-
-        // タブナビが画面幅を超えない
-        const overflow = await page.evaluate(() => {
-            const nav = document.querySelector('.tab-nav');
-            return nav.scrollWidth <= window.innerWidth + 5;
-        });
-        expect(overflow).toBe(true);
-
-        // リセット
-        await page.setViewport({ width: 1280, height: 800 });
+            // タブナビが画面幅を超えない
+            const overflow = await page.evaluate(() => {
+                const nav = document.querySelector('.tab-nav');
+                return nav.scrollWidth <= window.innerWidth + 5;
+            });
+            expect(overflow).toBe(true);
+        } finally {
+            await page.setViewport({ width: 1280, height: 800 });
+        }
     });
 
     test('E2E-021: タブレットビューポート(768x1024)でレイアウトが崩れない', async () => {
         await page.setViewport({ width: 768, height: 1024 });
-        await waitForApp();
-
-        const headerVisible = await isVisible('.app-header');
-        expect(headerVisible).toBe(true);
-
-        const tabNavVisible = await isVisible('.tab-nav');
-        expect(tabNavVisible).toBe(true);
-
-        // リセット
-        await page.setViewport({ width: 1280, height: 800 });
+        try {
+            await waitForApp();
+            expect(await isVisible('.app-header')).toBe(true);
+            expect(await isVisible('.tab-nav')).toBe(true);
+        } finally {
+            await page.setViewport({ width: 1280, height: 800 });
+        }
     });
 
     test('E2E-022: モバイルビューポートで顧客登録ができる', async () => {
         await page.setViewport({ width: 375, height: 667 });
-        await waitForApp();
-
-        await page.click('#add-customer-btn');
-        await page.waitForSelector('#customer-form-overlay', { visible: true, timeout: 5000 });
-
-        await page.type('#input-customer-name', 'モバイル花子');
-        await page.click('#customer-form-save');
-        await page.waitForFunction(() => {
-            const overlay = document.querySelector('#customer-form-overlay');
-            return !overlay || window.getComputedStyle(overlay).display === 'none';
-        }, { timeout: 10000 });
-
-        const customerText = await page.$eval('#customer-list', el => el.textContent);
-        expect(customerText).toContain('モバイル花子');
-
-        await page.setViewport({ width: 1280, height: 800 });
+        try {
+            await waitForApp();
+            const name = uniqName('モバイル花子');
+            await addCustomer(name);
+            expect(await page.$eval('#customer-list', el => el.textContent)).toContain(name);
+        } finally {
+            await page.setViewport({ width: 1280, height: 800 });
+        }
     });
 
     // ============================================================
@@ -562,10 +595,8 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-030: 表示設定のデフォルト状態確認（全フィールド表示）', async () => {
         await waitForApp();
-        await page.click('.tab-nav button[data-tab="settings"]');
-        await new Promise(r => setTimeout(r, 500));
+        await clickTab('settings');
 
-        // 全チェックボックスがチェック済み
         const allChecked = await page.$$eval('[data-display-key]', checkboxes =>
             checkboxes.every(cb => cb.checked)
         );
@@ -577,44 +608,20 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-031: 顧客切り替えでフォームがリセットされる', async () => {
         await waitForApp();
+        const first = uniqName('切替一郎');
+        const second = uniqName('切替次郎');
+        await addCustomer(first);
+        await addCustomer(second);
 
-        // 顧客を2人登録（テスト太郎は既に存在する前提）
-        await page.click('#add-customer-btn');
-        await page.waitForSelector('#customer-form-overlay', { visible: true, timeout: 5000 });
-        await page.type('#input-customer-name', '切替テスト次郎');
-        await page.click('#customer-form-save');
-        await page.waitForFunction(() => {
-            const overlay = document.querySelector('#customer-form-overlay');
-            return !overlay || window.getComputedStyle(overlay).display === 'none';
-        }, { timeout: 10000 });
-        await new Promise(r => setTimeout(r, 500));
+        await selectCustomerByName(first);
+        await page.type('#input-chief-complaint', '一時的な入力');
+        expect(await page.$eval('#input-chief-complaint', el => el.value)).toBe('一時的な入力');
 
-        // 最初の顧客を選択
-        const cards = await page.$$('#customer-list .customer-card');
-        if (cards.length >= 2) {
-            await cards[0].click();
-            await new Promise(r => setTimeout(r, 500));
+        await selectCustomerByName(second);
 
-            // 施術記録タブに移動して何か入力
-            await page.click('.tab-nav button[data-tab="treatment"]');
-            await new Promise(r => setTimeout(r, 500));
-            await page.type('#input-chief-complaint', '一時的な入力');
-
-            // 顧客タブに戻って別の顧客を選択
-            await page.click('.tab-nav button[data-tab="customers"]');
-            await new Promise(r => setTimeout(r, 500));
-            const cards2 = await page.$$('#customer-list .customer-card');
-            await cards2[1].click();
-            await new Promise(r => setTimeout(r, 500));
-
-            // 施術記録タブに戻る
-            await page.click('.tab-nav button[data-tab="treatment"]');
-            await new Promise(r => setTimeout(r, 500));
-
-            // 主訴がクリアされている
-            const chiefValue = await page.$eval('#input-chief-complaint', el => el.value);
-            expect(chiefValue).toBe('');
-        }
+        // 選んでいる顧客が切り替わり、主訴がクリアされている
+        expect(await page.$eval('#selected-customer-bar', el => el.textContent)).toContain(second);
+        expect(await page.$eval('#input-chief-complaint', el => el.value)).toBe('');
     });
 
     // ============================================================
@@ -622,58 +629,13 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-032: アレルギー警告が表示される', async () => {
         await waitForApp();
+        const name = uniqName('アレルギー');
+        await addCustomer(name, { allergy: 'スギ花粉' });
 
-        // アレルギーつき顧客を登録
-        await page.click('#add-customer-btn');
-        await page.waitForSelector('#customer-form-overlay', { visible: true, timeout: 5000 });
-        await page.type('#input-customer-name', 'アレルギーテスト');
+        await selectCustomerByName(name);
 
-        // アレルギー追加
-        await page.click('#add-allergy-btn');
-        await new Promise(r => setTimeout(r, 300));
-
-        // アレルゲン入力
-        const allergenInputs = await page.$$('#allergy-list-form input[placeholder*="アレルゲン"], #allergy-list-form input:first-child');
-        if (allergenInputs.length > 0) {
-            await allergenInputs[0].type('スギ花粉');
-        }
-
-        await page.click('#customer-form-save');
-        await page.waitForFunction(() => {
-            const overlay = document.querySelector('#customer-form-overlay');
-            return !overlay || window.getComputedStyle(overlay).display === 'none';
-        }, { timeout: 10000 });
-        await new Promise(r => setTimeout(r, 500));
-
-        // この顧客を選択
-        const cards = await page.$$('#customer-list .customer-card');
-        const allergyCard = await page.evaluate(() => {
-            const cards = document.querySelectorAll('#customer-list .customer-card');
-            for (const card of cards) {
-                if (card.textContent.includes('アレルギーテスト')) return true;
-            }
-            return false;
-        });
-
-        if (allergyCard) {
-            await page.evaluate(() => {
-                const cards = document.querySelectorAll('#customer-list .customer-card');
-                for (const card of cards) {
-                    if (card.textContent.includes('アレルギーテスト')) {
-                        card.click();
-                        return;
-                    }
-                }
-            });
-            await new Promise(r => setTimeout(r, 500));
-
-            // 施術記録タブでアレルギー警告を確認
-            await page.click('.tab-nav button[data-tab="treatment"]');
-            await new Promise(r => setTimeout(r, 1000));
-
-            const warningExists = await page.$('#allergy-warning');
-            expect(warningExists).not.toBeNull();
-        }
+        expect(await isVisible('#allergy-warning')).toBe(true);
+        expect(await page.$eval('#allergy-warning', el => el.textContent)).toContain('スギ花粉');
     });
 
     // ============================================================
@@ -681,25 +643,20 @@ describe('E2E Test: smrm App', () => {
     // ============================================================
     test('E2E-033: 前回施術後メモヒントが表示される', async () => {
         await waitForApp();
+        const name = uniqName('前回メモ');
+        const other = uniqName('前回メモ別');
+        await addCustomer(name);
+        await addCustomer(other);
 
-        // E2E-005で施術記録を保存済みの顧客を選択
-        await page.$eval('#customer-search', el => el.value = '');
-        await page.evaluate(() => {
-            document.querySelector('#customer-search').dispatchEvent(new Event('input'));
-        });
-        await new Promise(r => setTimeout(r, 500));
+        await selectCustomerByName(name);
+        await saveRecord({ chief: '腰の張り', after: '次回は腰を重点的に' });
 
-        const firstCustomer = await page.$('#customer-list .customer-card');
-        if (firstCustomer) {
-            await firstCustomer.click();
-            await new Promise(r => setTimeout(r, 500));
-        }
+        // 別の顧客を選ぶとヒントは消え、戻すと前回の施術後メモが出る
+        await selectCustomerByName(other);
+        expect(await isVisible('#prev-after-notes-hint')).toBe(false);
 
-        await page.click('.tab-nav button[data-tab="treatment"]');
-        await new Promise(r => setTimeout(r, 1000));
-
-        // 前回施術後メモヒントのDOM要素が存在する
-        const hintExists = await page.$('#prev-after-notes-hint') !== null;
-        expect(hintExists).toBe(true);
+        await selectCustomerByName(name);
+        expect(await isVisible('#prev-after-notes-hint')).toBe(true);
+        expect(await page.$eval('#prev-after-notes-hint', el => el.textContent)).toContain('次回は腰を重点的に');
     });
 });
