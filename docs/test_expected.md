@@ -70,6 +70,10 @@
 | UT-BC-007 | `validateBodyCondition({painLevel: 0, stiffnessLevel: 10, fatigueLevel: 5})` | `{valid: true, errors: []}` |
 | UT-BC-008 | `validateBodyCondition({painLevel: 0, areas: 'not-an-array'})` | `{valid: false, errors: ['気になる部位の形式が不正です']}` |
 | UT-BC-009 | `validateBodyCondition({painLevel: 0, areas: ['首', '腰']})` | `{valid: true, errors: []}` |
+| UT-BC-010 | `validateBodyCondition({painLevel: 0, areas: ['首', 1]})` | `{valid: false, errors: ['気になる部位の形式が不正です']}` |
+| UT-BC-011 | `validateBodyCondition({areas: ['あ'×51]})` ／ `['あ'×50]` | `valid: false` ／ `valid: true` |
+| UT-BC-012 | `validateBodyCondition({areas: 51個})` ／ 50個 | `valid: false` ／ `valid: true` |
+| UT-BC-013 | 同じ areas を `validateBodyCondition` と `validateImportData` に通す | 結果が一致する |
 
 ### 1.6 インポートデータバリデーション (`validateImportData`)
 

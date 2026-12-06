@@ -110,7 +110,7 @@
 | painLevel | 任意、0〜10の整数 | 「痛みレベルは0〜10の整数で入力してください」 |
 | stiffnessLevel | 任意、0〜10の整数 | 「凝りレベルは0〜10の整数で入力してください」 |
 | fatigueLevel | 任意、0〜10の整数 | 「疲労レベルは0〜10の整数で入力してください」 |
-| areas | 任意、配列であること | 「気になる部位の形式が不正です」 |
+| areas | 任意、50文字以内の文字列を50個までの配列（`isValidBodyAreas`。取り込みの `BODY_CONDITION_SCHEMA.areas` と同じ関数） | 「気になる部位の形式が不正です」 |
 
 ### 3.4 インポートデータバリデーション (`validateImportData(data, options)`)
 
@@ -481,7 +481,20 @@
 
 #### 編集時の体調レベル値復元
 
-`openEditRecord()` で既存値をフォームに復元する際、body condition の各レベル（pain/stiffness/fatigue）は `|| ''` で空文字デフォルトを設定。保存時に `Number()` で数値化。気になる部位のチェックボックスは既存の `areas` 配列に基づいて復元。
+`openEditRecord()` で既存値をフォームに復元する際、body condition の各レベル（pain/stiffness/fatigue）は `|| ''` で空文字デフォルトを設定。保存時に `Number()` で数値化。
+
+気になる部位は `#edit-body-areas-grid` のチェックボックスで直す。選択肢は `initEditBodyAreasGrid()` が起動時に新規入力の `#body-areas-grid` から写す（16部位の一覧は index.html の1か所だけ）。開くときは記録の `areas` にある部位にチェックを付け、保存では `collectEditBodyAreas()` がチェックした部位（選択肢の順）に、選択肢に無い元の部位（取り込みで入ったもの）を後ろへ足して返す。保存前に新規保存と同じ `validateBodyCondition()` で検証する。
+
+#### 表示設定で隠れた項目の保存
+
+| 画面 | 隠れているかの判定 | 隠れているときの保存 |
+|------|------------------|--------------------|
+| 新規入力（`saveRecordInner`） | `#tab-treatment` 内の `[data-field-key="treatment.*"]` に `field-hidden` があるか（`isFieldHiddenIn`） | メニュー・施術時間は null、体調は既定値（0・空配列・null）、写真は追加しない。隠す前に入れた値を記録へ入れない |
+| 記録の編集（`saveEditRecordInner`） | `#edit-record-overlay` 内の同じ属性 | メニュー（`treatmentMenuId`・`treatmentMenu`）・施術時間・`bodyCondition` は元の記録の値をそのまま残す。写真は `enqueueMediaChanges` を呼ばず、足し引きしない。隠れた項目は検証もしない |
+
+要素が見つからない（旧い HTML がキャッシュに残っている）ときは隠れていない扱いにする。
+
+`applyDisplaySettings()` は、`data-field-group` を付けたまとまり（新規入力の施術メニューのカード）の中の `data-field-key` がすべて隠れたら、まとまりごと `field-hidden` にする。
 
 #### ボタンレイアウト
 
