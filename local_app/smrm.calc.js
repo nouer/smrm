@@ -119,6 +119,21 @@ function validateTreatmentRecord(record) {
     return { valid: errors.length === 0, errors };
 }
 
+/** 気になる部位の上限（新規保存・編集・取り込みで共通） */
+const BODY_AREAS_MAX_COUNT = 50;
+const BODY_AREA_MAX_LENGTH = 50;
+
+/**
+ * 気になる部位が、50文字以内の文字列を50個までの配列か
+ * @param {*} areas
+ * @returns {boolean}
+ */
+function isValidBodyAreas(areas) {
+    return Array.isArray(areas)
+        && areas.length <= BODY_AREAS_MAX_COUNT
+        && areas.every(a => typeof a === 'string' && a.length <= BODY_AREA_MAX_LENGTH);
+}
+
 /**
  * 体調レベルバリデーション
  * @param {object} condition - { painLevel, stiffnessLevel, fatigueLevel, areas, notes }
@@ -142,8 +157,8 @@ function validateBodyCondition(condition) {
         }
     }
 
-    // areas: 任意、配列
-    if (condition.areas != null && !Array.isArray(condition.areas)) {
+    // areas: 任意。取り込みと同じ規則（isValidBodyAreas）
+    if (condition.areas != null && !isValidBodyAreas(condition.areas)) {
         errors.push('気になる部位の形式が不正です');
     }
 
@@ -502,7 +517,7 @@ const BODY_CONDITION_SCHEMA = {
     fatigueLevel: F.int(0, 10),
     areas: F.custom((value) => {
         if (value === undefined || value === null) return { error: null, value: value === null ? [] : undefined };
-        if (!Array.isArray(value) || value.length > 50 || value.some(a => typeof a !== 'string' || a.length > 50)) {
+        if (!isValidBodyAreas(value)) {
             return { error: 'areas が50文字以内の文字列の配列ではありません', value };
         }
         return { error: null, value: value.slice() };
@@ -724,7 +739,7 @@ function resolveImagePreset(preset) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         calcAge,
-        validateCustomer, validateTreatmentRecord, validateBodyCondition, validateImportData,
+        validateCustomer, validateTreatmentRecord, validateBodyCondition, isValidBodyAreas, validateImportData,
         validateTreatmentMenu, mergeMenusByName,
         generateUUID, generateCustomerCode,
         formatDateTime, formatDateTimeLocal, formatDate,

@@ -315,6 +315,36 @@ describe('validateBodyCondition - 体調レベルバリデーション', () => {
         const result = validateBodyCondition({ painLevel: 0, areas: ['首', '腰'] });
         expect(result.valid).toBe(true);
     });
+
+    // 取り込み（validateImportData）と同じ規則: 50文字以内の文字列を50個まで
+    test('UT-BC-010: areasに文字列でない要素があれば不正（取り込みと同じ規則）', () => {
+        const result = validateBodyCondition({ painLevel: 0, areas: ['首', 1] });
+        expect(result.valid).toBe(false);
+        expect(result.errors).toContain('気になる部位の形式が不正です');
+    });
+
+    test('UT-BC-011: areasの要素が51文字なら不正・50文字なら正常', () => {
+        expect(validateBodyCondition({ areas: ['あ'.repeat(51)] }).valid).toBe(false);
+        expect(validateBodyCondition({ areas: ['あ'.repeat(50)] }).valid).toBe(true);
+    });
+
+    test('UT-BC-012: areasが51個なら不正・50個なら正常', () => {
+        const many = (n) => Array.from({ length: n }, (_, i) => `部位${i}`);
+        expect(validateBodyCondition({ areas: many(51) }).valid).toBe(false);
+        expect(validateBodyCondition({ areas: many(50) }).valid).toBe(true);
+    });
+
+    test('UT-BC-013: 新規保存・編集で通る areas は、取り込みでも通る（規則が揃っている）', () => {
+        const cases = [['首'], ['あ'.repeat(50)], Array.from({ length: 50 }, (_, i) => `部位${i}`), ['首', 1], ['あ'.repeat(51)], Array.from({ length: 51 }, () => '首')];
+        for (const areas of cases) {
+            const viaForm = validateBodyCondition({ areas }).valid;
+            const viaImport = validateImportData({
+                appName: 'smrm', customers: [{ id: 'c1', name: '山田' }],
+                treatmentRecords: [{ id: 'r1', customerId: 'c1', visitedAt: '2026-01-02T03:04:05.000Z', bodyCondition: { areas } }]
+            }).valid;
+            expect(viaForm).toBe(viaImport);
+        }
+    });
 });
 
 // ============================================================
