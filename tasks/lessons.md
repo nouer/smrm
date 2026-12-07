@@ -45,3 +45,9 @@
 - 古い版のコードは端末に残っていて直せない。新しい sw.js は古い版の画面がそのまま移れる形（install で skipWaiting）を保つ
 - 混ざり（旧 HTML＋新 JS）は、Vercel の `max-age=0, must-revalidate` のもとでは再現しなかった。テストは読み込んだ中核ファイルの中身で毎回確かめる
 - 新しい版を本番へ出したら、`scripts/test.sh` の `UPDATE_FROM_COMMITS` にその前の本番のコミットを足す
+
+## CSP からインラインの style を外すとき（2026-12-07）
+
+- `style="display:none"` を CSS の `display: none` へ移すと、JS が `el.style.display = ''` で見せていた箇所は CSS の none に戻って見えなくなる。見せる側は `'block'`・`'flex'` を明示する
+- インラインの `<style>`（先読みの CSS）は style.css と同じ内容だったので外してよかった。外す前後は `tools/compare_screens.js` で画素を比べる。前の版を厳しい CSP で配信すると違反と画素の差が出ることも確かめ、比べ方が効いていることを先に見ておく
+- 生成される HTML（manual・promotion）は生成スクリプト（md-to-html.py）から直す。HTML だけ直すと次の生成で戻る

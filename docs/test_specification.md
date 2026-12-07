@@ -39,6 +39,14 @@ E2E は固定の時間で待たず、条件で待つ。画面の状態（要素�
 固定の待ちを残すのは「何も起きないこと」を確かめる3か所だけ（`security.e2e.test.js` の `settleFor`）。
 BUG-B3・BUG-B3b は連打した2回目以降が後から書き込まないことを、BUG-B12 は Service Worker が後からキャッシュへ入れないことを確かめる。
 
+### CSP 違反はどのテストでも落とす
+
+E2E（`e2e.test.js`・`security.e2e.test.js`・`usecases.e2e.test.js`・`update.e2e.test.js`）は、画面を開く前に `securitypolicyviolation` を聞いてコンソールへ `[CSP] …` と出させ、コンソールの `[CSP]`・`Content Security Policy`・`Refused to …` を集める。各テストの後（`afterEach`）に1件でもあれば、そのテストを落とす。E2E は nginx（`nginx/default.conf`。`vercel.json` と同じ CSP）の配信の下で動く。
+
+### CSP の書き換えの見た目の確認
+
+`tools/compare_screens.js` は2つの版のフォルダを、それぞれの `vercel.json` のヘッダーで配信し、同じデータ・同じ操作で主要な画面を 375px と 1280px で撮って pixelmatch で比べる（顧客一覧・顧客の登録・顧客の詳細・施術記録・記録の編集・記録の詳細・削除の確認・履歴・設定・更新の案内・エクスポートの案内・印刷の表示・マニュアル・紹介・お知らせ）。あわせて CSP 違反も数える。
+
 `e2e.test.js` と `security.e2e.test.js` の各テストは、使うデータを自分で作る（前のテストのデータに頼らない）。
 `usecases.e2e.test.js` は利用の流れを順に追うシナリオなので、テストの順序に意味がある。
 
@@ -388,9 +396,10 @@ TZ のテストは、jest の中で `process.env.TZ` を後から変えても効
 | SEC-003 | 表示設定の不正なキー（dos.json 相当） | `fields` に `customer"]` を持つファイル | 拒否。再読み込みしても起動し、pageerror なし |
 | SEC-004 | 既に壊れた表示設定 | 不正なキーの表示設定を DB へ直接入れて再読み込み | 起動し、全データ削除ができる |
 | SEC-005 | 正しい形式で HTML を含む文字列 | 氏名・主訴・メニュー名に `<img onerror>` | 文字として表示され、スクリプトは動かない |
-| SEC-006 | CSP の下で一通り操作 | 写真の拡大・閉じる、記録の詳細、タイムラインの展開、顧客の詳細 | `onclick` 属性が0個。CSP 違反（`securitypolicyviolation`・コンソール）0件 |
+| SEC-006 | CSP の下で一通り操作 | 写真の拡大・閉じる、記録の詳細、タイムラインの展開、顧客の詳細、顧客の登録画面（アレルギーの行を足す）、記録の編集画面・削除の確認、設定タブ、更新の案内・エクスポートの案内、印刷の表示 | `onclick` 属性が0個。CSP 違反（`securitypolicyviolation`・コンソール）0件 |
 | SEC-007 | 付属ページの CSP | `manual.html`・`promotion.html`・`notify.html` を開く | CSP 違反0件 |
-| SEC-010 | 配信のセキュリティヘッダー | nginx から `/`・`/index.html`・`/script.js`・`/style.css`・`/manifest.json` を取得 | CSP ほか4つのヘッダーが `local_app/vercel.json` と同じ値 |
+| SEC-010 | 配信のセキュリティヘッダー | nginx から `/`・`/index.html`・`/script.js`・`/style.css`・`/manifest.json`・`/manual.html`・`/docs.css`・`/notify.html`・`/notify.css` を取得 | CSP ほか4つのヘッダーが `local_app/vercel.json` と同じ値 |
+| SEC-010b | CSP のスタイル | nginx から `/` を取得 | `style-src 'self';` で、`unsafe-inline` を含まない |
 | SEC-011 | テストを配信しない | `/smrm.calc.test.js`・`/e2e.test.js` | 404 |
 | BUG-B3 | 顧客の保存の連打 | 保存ボタンを3回続けて押す | 顧客は1件 |
 | BUG-B3b | 施術記録の保存の連打 | 保存ボタンを3回続けて押す | 記録は1件 |

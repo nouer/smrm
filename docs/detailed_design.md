@@ -588,3 +588,15 @@ Phase 2（同期処理）:
   - data-app-ready="true" をセット（E2Eテスト連携用）
   - 初期化完了ログ出力
 ```
+
+## CSP とスタイルの置き場所
+
+配信の CSP は `style-src 'self'`（`'unsafe-inline'` なし）。HTML の `style` 属性・`<style>` 要素・JS で組み立てる `style="…"` は効かないので使わない。
+
+| 置き場所 | 中身 |
+|---------|------|
+| `style.css` | アプリの全スタイル。初めは隠しておく要素（`#update-banner`・`#export-reminder-banner`・`#treatment-content`・`#history-content`・`#allergy-warning`・`#prev-after-notes-hint`・`#sample-data-offline-note`・`#import-file`・`.media-file-input`）の `display: none` と、余白の小さな部品（`.mt-8`・`.mt-16`・`.btn-group-end`・`.condition-notes-text`） |
+| `docs.css` | `manual.html`・`promotion.html` のスタイル。`scripts/md-to-html.py` が HTML と一緒に書き出す |
+| `notify.css` | `notify.html` のスタイル。お知らせと同じく Service Worker はキャッシュしない（`NETWORK_ONLY_PATHS`） |
+
+表示の切り替えは JS から `el.style.display = …`（CSSOM）で行う。CSSOM は CSP に当たらない。初めに CSS で隠している要素を見せるときは、`''` に戻すと CSS の `display: none` に戻ってしまうので `'block'`・`'flex'` を明示する。

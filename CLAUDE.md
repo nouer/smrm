@@ -66,7 +66,16 @@ bash scripts/generate_version.sh  # バージョン情報生成（version.js）
 PUPPETEER_SKIP_DOWNLOAD=1 npm ci   # 初回のみ。ブラウザは手元の Chrome を使う
 node tools/take_screenshots.js     # ONLY=03,12 で番号を限定、SMRM_URL で撮影先を変更
 bash scripts/build-docs.sh         # 撮った写真を docs-images と manual.html へ反映
+
+# 見た目を変えないはずの直し（CSP など）の前後で、主要な画面の画素を比べる（テスト用コンテナで）
+#   前の版は git archive <コミット> local_app | tar -x -C <dir> --strip-components=1 で書き出す
+docker compose run --rm --no-deps -v <前の版>:/before:ro -v <出力先>:/out smrm-test \
+  node tools/compare_screens.js /before /app/local_app /out   # ONLY=settings,manual で絞れる
 ```
+
+## CSP
+
+配信の CSP は `script-src 'self'`・`style-src 'self'`（インラインを許さない）。HTML の `style` 属性・`<style>`・JS で組み立てる `style="…"` は使わず、style.css のクラスへ。JS からの `el.style.xxx = …`（CSSOM）は使ってよい。E2E は CSP 違反が1件でも出ると落ちる。
 
 ## コーディング規約
 

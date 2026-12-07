@@ -348,7 +348,7 @@ IndexedDB `media` ストア（keyPath: `id`）
 | スクロールトップボタン | 左上固定 | ページ先頭へスクロール |
 | バージョン情報 | 右上固定 | アプリバージョン・ビルド日時を表示 |
 | ヘッダー | 上部 | タイトル表示、クリックでページ先頭へ |
-| 更新バナー | ヘッダー直下 | 新バージョン検知時に表示 |
+| 更新バナー | ヘッダー直下（ヘッダーと一緒に上に固定） | 画面が古い版のまま動いているときに表示 |
 
 ---
 
@@ -376,7 +376,7 @@ IndexedDB `media` ストア（keyPath: `id`）
 
 - HTML特殊文字は必ず `escapeHtml()` でエスケープし、XSSを防止すること。属性値（id・画像の data URL など）も同じ
 - インラインのイベントハンドラ（`onclick` 属性）を使わず、`data-action` 属性と委譲したリスナーで受けること
-- 配信時に Content-Security-Policy（`script-src 'self'`）などのセキュリティヘッダーを付けること（`local_app/vercel.json`、検証用は `nginx/default.conf`）
+- 配信時に Content-Security-Policy（`script-src 'self'`・`style-src 'self'`。インラインのスクリプト・スタイルを許さない）などのセキュリティヘッダーを付けること（`local_app/vercel.json`、検証用は `nginx/default.conf`）
 - データはブラウザ内に保存し、外部サーバーへの送信は一切行わないこと
 
 ### 4.3 ユーザビリティ
