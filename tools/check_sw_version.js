@@ -34,9 +34,14 @@ function networkOnlyFiles(swSource) {
     return new Set([...m[1].matchAll(/'\/([^']+)'/g)].map(x => x[1]));
 }
 
+/** git が無視していて配信されないディレクトリ。ここに写しを書き出したまま版を作っても、印が変わらないようにする */
+const NOT_SERVED_DIRS = new Set(['test-results', 'coverage', 'node_modules']);
+
 function listFiles(dir, base = dir) {
     const out = [];
     for (const name of fs.readdirSync(dir).sort()) {
+        // git が無視する書き出し先（テストの写し・到達率など）は配信されないので、印に入れない（.vercelignore は印に入れる）
+        if (NOT_SERVED_DIRS.has(name)) continue;
         const full = path.join(dir, name);
         const rel = path.relative(base, full).split(path.sep).join('/');
         if (fs.statSync(full).isDirectory()) out.push(...listFiles(full, base));
