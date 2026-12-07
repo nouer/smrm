@@ -74,6 +74,8 @@
 | UT-BC-011 | `validateBodyCondition({areas: ['あ'×51]})` ／ `['あ'×50]` | `valid: false` ／ `valid: true` |
 | UT-BC-012 | `validateBodyCondition({areas: 51個})` ／ 50個 | `valid: false` ／ `valid: true` |
 | UT-BC-013 | 同じ areas を `validateBodyCondition` と `validateImportData` に通す | 結果が一致する |
+| UT-BC-014 | `notes: 'あ'×2001` | `valid: false`、「体調メモは2000文字以内で入力してください」（2000文字・null・空文字は `valid: true`） |
+| UT-BC-015 | 同じ notes を `validateBodyCondition` と `validateImportData` に通す | 結果が一致する |
 
 ### 1.6 インポートデータバリデーション (`validateImportData`)
 

@@ -485,6 +485,8 @@
 
 気になる部位は `#edit-body-areas-grid` のチェックボックスで直す。選択肢は `initEditBodyAreasGrid()` が起動時に新規入力の `#body-areas-grid` から写す（16部位の一覧は index.html の1か所だけ）。開くときは記録の `areas` にある部位にチェックを付け、保存では `collectEditBodyAreas()` がチェックした部位（選択肢の順）に、選択肢に無い元の部位（取り込みで入ったもの）を後ろへ足して返す。保存前に新規保存と同じ `validateBodyCondition()` で検証する。
 
+体調メモは `#edit-condition-notes`（新規入力の `#input-condition-notes` と同じ `maxlength="2000"`）で直す。開くときに記録の `bodyCondition.notes` を入れ、保存では前後の空白を落とし、空なら `null` にして書き戻す。2000文字の上限は `validateBodyCondition()` の `notes` の検査（定数 `BODY_CONDITION_NOTES_MAX_LENGTH`。取り込みの `notes` と同じ値）で、新規保存と編集の両方が通る。欄は `[data-field-key="treatment.bodyCondition"]` の中にあるので、表示設定で体調レベルを隠すと一緒に隠れ、保存では元の `notes` を保つ。欄が無い（旧い HTML がキャッシュに残っている）ときも元の値を保つ。
+
 #### 表示設定で隠れた項目の保存
 
 | 画面 | 隠れているかの判定 | 隠れているときの保存 |
