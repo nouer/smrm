@@ -359,7 +359,7 @@ IndexedDB `media` ストア（keyPath: `id`）
 | オフライン動作 | Service Worker によるアセットキャッシュ |
 | ホーム画面追加 | Web App Manifest 対応 |
 | スタンドアロン表示 | `display: standalone` |
-| 更新通知 | 新 Service Worker 検知時にバナー表示 |
+| 更新通知 | 画面が古い版のまま動いているとき（新しい版の Service Worker が有効になった後）にバナー表示 |
 | 手動更新確認 | 設定タブの「更新を確認」ボタン |
 | テーマカラー | `#92400e` |
 

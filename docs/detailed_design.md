@@ -33,10 +33,10 @@
 | 項目 | 値 |
 |------|-----|
 | 要素ID | `update-banner` |
-| 位置 | ヘッダー直下 |
-| 初期状態 | `display: none` |
-| 表示条件 | Service Worker が新バージョンを検知した場合 |
-| ボタン | 「今すぐ更新」→ SKIP_WAITING メッセージ送信 + リロード |
+| 位置 | ヘッダー直下。ヘッダーと一緒に `.app-top` の中に置き、枠ごと上に固定する（スクロールしてもヘッダーの下に潜らない） |
+| 初期状態 | 非表示 |
+| 表示条件 | この画面の版（`version.js` の `cacheName`）と、有効な Service Worker の版（`CACHE_NAME`）が違うとき |
+| ボタン | 「今すぐ更新」→ 取り込み中・待機中の新しい Service Worker があれば有効になるまで待ち（待機中なら SKIP_WAITING を送る）、リロード |
 
 ---
 
@@ -352,30 +352,45 @@
 
 ## 8. PWA更新メカニズム
 
-### 8.1 更新検知フロー
+### 8.1 版の見分け方
+
+`scripts/generate_version.sh` は、同じ値を `sw.js` の `CACHE_NAME` と `version.js` の `APP_INFO.cacheName` に書く。
+画面は、有効な Service Worker に `GET_VERSION` を送って `CACHE_NAME` を聞き（`MessageChannel`。3秒答えなければ分からない扱い）、自分の `cacheName` と違えば「古い版のまま動いている」と判断する（`isPageOutdated()`）。
+案内を出すかは、この食い違いだけで決める（`refreshUpdateBanner()`）。
+
+以前は Service Worker の出来事（`updatefound` の後の `activated`、`controllerchange`）が起きたときだけ、しかも開いたときに制御されていた画面でだけ案内を出していた。
+そのため、案内を閉じたあとに「更新を確認」を押すと古い版のまま「最新バージョンです」と出し、初めて開いた画面のまま裏で新しい版が入ったときは案内が出なかった。
+
+### 8.2 更新検知フロー
 
 ```
-1. ページ読み込み時に Service Worker を登録
-2. ブラウザが sw.js の変更を検知
-3. 新 Service Worker が install → waiting 状態に
-4. アプリが updatefound / statechange を検知
-5. 更新バナーを表示
+1. ページ読み込み時に Service Worker を登録し、すぐに refreshUpdateBanner()（別のタブで移った後に開いた場合）
+2. ブラウザが sw.js の変更を検知（開いたとき・タブに戻ったとき〔30秒に1回まで〕・「更新を確認」）
+3. 新 Service Worker が install（全アセットを取り込む）→ skipWaiting() → activate（旧キャッシュを削除・clients.claim()）
+4. activated・controllerchange のたびに refreshUpdateBanner()
+5. 画面の版と有効な Service Worker の版が違えば更新バナーを表示
 ```
 
-### 8.2 更新適用フロー
+install で skipWaiting() するのは、これまでの版の画面が「今すぐ更新」で読み直すだけ（SKIP_WAITING を送らない）なので、待機させるとこれまでの版の端末が移れなくなるため。
+
+### 8.3 更新適用フロー
 
 ```
-1. ユーザーが「今すぐ更新」ボタンをクリック
-2. waiting 中の Service Worker に SKIP_WAITING メッセージを送信
-3. Service Worker が skipWaiting() を実行
-4. controllerchange イベントで ページリロード
+1. ユーザーが「今すぐ更新」ボタンをクリック（ボタンは「更新しています...」になり押せなくなる）
+2. 取り込み中・待機中の新 Service Worker があれば、activated になるまで待つ（待機中なら SKIP_WAITING を送る。期限60秒）
+3. ページをリロード（新しい Service Worker が新しい版のファイルをそろえて返す）
+   取り込みに失敗した（redundant）・期限が切れたときはリロードしない。ボタンを戻し、案内の文言を
+   「新しいバージョンを取り込めませんでした。通信を確かめて、もう一度押してください」に替える
+   （トーストは案内の上に重なり「今すぐ更新」を押せなくするので使わない）
 ```
 
-### 8.3 手動更新確認
+取り込み中に読み直すと、まだ古い Service Worker が古い版を返し、案内がもう一度出ていた（2回押さないと移れなかった）。
 
-- 設定タブの「更新を確認」ボタン
-- `registration.update()` を呼び出し
-- 結果を `#update-check-status` に表示
+### 8.4 手動更新確認
+
+- 設定タブの「更新を確認」ボタン。確認中はボタンを押せない
+- `registration.update()` を呼び、取り込みが始まったら「新しいバージョンを準備しています...」と出して有効になるまで待つ
+- 画面が古ければ「新しいバージョンがあります。「今すぐ更新」を押してください」と出して更新バナーを表示、同じなら「最新バージョンです」（3秒後に消す）。通信できない・新しい版の取り込みに失敗した（redundant・期限切れ）ときは「確認に失敗しました」
 
 ---
 

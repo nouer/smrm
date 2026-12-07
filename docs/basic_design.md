@@ -298,6 +298,7 @@ smrm/
 - **activate**: 旧キャッシュを削除、即座に `clients.claim()`
 - **fetch**: キャッシュ優先、キャッシュミス時はネットワークからフェッチしてキャッシュに追加
 - **SKIP_WAITING メッセージ**: クライアントからの指示で即座に更新
+- **GET_VERSION メッセージ**: 自分の `CACHE_NAME` を答える。画面は `version.js` の `cacheName` と比べ、古い版のまま動いていれば更新バナーを出す（詳細設計 8章）
 
 ### 6.2 Web App Manifest (`manifest.json`)
 
