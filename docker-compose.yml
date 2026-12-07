@@ -36,6 +36,8 @@ services:
     volumes:
       - ./local_app:/app/local_app
       - ./tools:/app/tools
+      # アップデートの E2E が配信する古い本番の版（scripts/test.sh が git から書き出す）
+      - ./.e2e-versions:/app/.e2e-versions:ro
     depends_on:
       - smrm-app
 

@@ -5,24 +5,26 @@
   "main": "local_app/script.js",
   "scripts": {
     "test": "jest --coverage",
-    "test:usecases": "jest --config='{\"testEnvironment\":\"node\",\"testMatch\":[\"**/usecases.e2e.test.js\"]}' --forceExit --runInBand"
+    "test:usecases": "jest --config='{\"testEnvironment\":\"node\",\"testMatch\":[\"**/usecases.e2e.test.js\"],\"testPathIgnorePatterns\":[\"/node_modules/\",\"/\\\\.e2e-versions/\"]}' --forceExit --runInBand"
   },
   "jest": {
     "testEnvironment": "jsdom",
     "collectCoverage": true,
     "coverageReporters": ["text", "lcov"],
     "coverageDirectory": "coverage",
+    "coveragePathIgnorePatterns": ["/node_modules/", "/\\.e2e-versions/"],
     "projects": [
       {
         "displayName": "unit",
         "testEnvironment": "jsdom",
         "testMatch": ["**/smrm.calc.test.js"],
-        "testPathIgnorePatterns": ["local_app/e2e.test.js", "local_app/security.e2e.test.js"]
+        "testPathIgnorePatterns": ["local_app/e2e.test.js", "local_app/security.e2e.test.js", "local_app/update.e2e.test.js", "/\\.e2e-versions/"]
       },
       {
         "displayName": "e2e",
         "testEnvironment": "node",
-        "testMatch": ["**/e2e.test.js", "**/security.e2e.test.js"]
+        "testMatch": ["**/e2e.test.js", "**/security.e2e.test.js", "**/update.e2e.test.js"],
+        "testPathIgnorePatterns": ["/\\.e2e-versions/"]
       }
     ]
   },

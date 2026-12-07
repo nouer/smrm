@@ -1,0 +1,581 @@
+/**
+ * update.e2e.test.js - 古い版を入れた端末が新しい版へ移る流れ（Service Worker の更新）の E2E
+ *
+ * ほかの E2E は毎回まっさらなブラウザで動くので、「古い版の Service Worker とキャッシュを持った端末」が
+ * 新しい版へ移る流れは確かめられない。ここでは同じプロファイル（userDataDir）を使い回し、
+ * 配信する中身を古い版→新しい版へ差し替えて、実際の端末と同じ順で確かめる。
+ *
+ * 配信は本番（Vercel）と同じヘッダーを返す小さなサーバーをこのテストの中で立てる
+ * （Cache-Control: public, max-age=0, must-revalidate・ETag・その版の vercel.json のヘッダー）。
+ * 127.0.0.1 は安全なオリジン扱いなので、Service Worker がそのまま動く。
+ *
+ * 版:
+ *   - 古い本番の版: scripts/test.sh が git から書き出した /app/.e2e-versions/<コミット>/
+ *     （UPDATE_FROM_COMMITS。新しい版を出したら、その前の本番のコミットを足す）
+ *   - 今の版: /app/local_app
+ *   - 次の版: 今の版を写し、sw.js の CACHE_NAME と version.js だけを変えたもの（今の版の更新の仕組みを確かめる）
+ *
+ * 各テストは自分のプロファイルとデータで始める（順序に頼らない）。待ちは条件で待つ（固定の時間で待たない）。
+ */
+const puppeteer = require('puppeteer');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const CURRENT_DIR = path.resolve(__dirname);
+const VERSIONS_DIR = process.env.E2E_VERSIONS_DIR || '/app/.e2e-versions';
+/** 中身で版を見分けるファイル（新旧が混ざっていないかをこの5つで見る） */
+const CORE_FILES = ['index.html', 'script.js', 'style.css', 'version.js', 'smrm.calc.js'];
+const CORE_PATHS = new Set(['/', '/index.html', '/script.js', '/style.css', '/version.js', '/smrm.calc.js']);
+const TYPES = {
+    '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon'
+};
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+/** 古い本番の版（scripts/test.sh が書き出したもの）。古い順に並べる */
+function listOldVersions() {
+    const manifest = path.join(VERSIONS_DIR, 'versions.txt');
+    if (!fs.existsSync(manifest)) return [];
+    return fs.readFileSync(manifest, 'utf8').split('\n').map(s => s.trim()).filter(Boolean)
+        .map(commit => ({ label: commit.slice(0, 7), dir: path.join(VERSIONS_DIR, commit) }));
+}
+
+/** 今の版を写し、CACHE_NAME と version.js だけを変えた「次の版」を作る */
+function makeNextVersion() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smrm-next-'));
+    fs.cpSync(CURRENT_DIR, dir, { recursive: true, filter: (src) => !/\.test\.js$/.test(src) });
+    const swPath = path.join(dir, 'sw.js');
+    const sw = fs.readFileSync(swPath, 'utf8');
+    const m = sw.match(/const CACHE_NAME = '([^']+)'/);
+    if (!m) throw new Error('sw.js に CACHE_NAME が無い');
+    const nextName = `${m[1]}-next`;
+    fs.writeFileSync(swPath, sw.replace(m[0], `const CACHE_NAME = '${nextName}'`));
+    const vPath = path.join(dir, 'version.js');
+    const v = fs.readFileSync(vPath, 'utf8')
+        .replace(/buildTime: "[^"]*"/, 'buildTime: "next-build"')
+        .replace(/cacheName: "[^"]*"/, `cacheName: "${nextName}"`);
+    fs.writeFileSync(vPath, v);
+    return dir;
+}
+
+/** 次の版から precache の1ファイルを抜いた版（取り込み〔install〕が失敗する） */
+function makeBrokenVersion(fromDir) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smrm-broken-'));
+    fs.cpSync(fromDir, dir, { recursive: true });
+    const sw = fs.readFileSync(path.join(dir, 'sw.js'), 'utf8').replace(/const CACHE_NAME = '([^']+)'/, "const CACHE_NAME = '$1-broken'");
+    fs.writeFileSync(path.join(dir, 'sw.js'), sw);
+    fs.rmSync(path.join(dir, 'icons', 'favicon-16.png'));
+    return dir;
+}
+
+/** 版ごとの中身の指紋（ファイル名→sha256） */
+function fingerprint(dir) {
+    return Object.fromEntries(CORE_FILES.map(f => [f, sha(fs.readFileSync(path.join(dir, f)))]));
+}
+
+/** 本番（Vercel）と同じヘッダーで、差し替えられるフォルダを配信する。offline のときは接続を切る */
+function startServer() {
+    const state = { root: null, offline: false, slowMs: 0, requests: [] };
+    const server = http.createServer((req, res) => {
+        if (state.offline) { req.socket.destroy(); return; }
+        const send = () => serve(req, res);
+        // 新しい版の取り込み（install）が遅い回線を作る。sw.js 自体は遅らせない
+        if (state.slowMs && !req.url.startsWith('/sw.js')) setTimeout(send, state.slowMs);
+        else send();
+    });
+    function serve(req, res) {
+        const root = state.root;
+        const url = new URL(req.url, 'http://local');
+        state.requests.push(url.pathname);
+        const headers = { 'Cache-Control': 'public, max-age=0, must-revalidate' };
+        try {
+            const vercel = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
+            for (const rule of vercel.headers || []) for (const h of rule.headers) headers[h.key] = h.value;
+        } catch (e) { /* 古い版には vercel.json が無い */ }
+        let rel = decodeURIComponent(url.pathname);
+        if (rel === '/') rel = '/index.html';
+        const file = path.join(root, path.normalize(rel));
+        if (!file.startsWith(root + path.sep) || /\.test\.js$/.test(file) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+            res.writeHead(404, headers);
+            res.end('not found');
+            return;
+        }
+        const body = fs.readFileSync(file);
+        headers.ETag = `"${sha(body).slice(0, 32)}"`;
+        headers['Content-Type'] = TYPES[path.extname(file)] || 'application/octet-stream';
+        if (req.headers['if-none-match'] === headers.ETag) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+        }
+        res.writeHead(200, headers);
+        res.end(body);
+    }
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        state, server, url: `http://127.0.0.1:${server.address().port}`
+    })));
+}
+
+describe('アップデート: 古い版の端末が新しい版へ移る', () => {
+    jest.setTimeout(180000);
+
+    let srv;
+    let nextDir;
+    let brokenDir;
+    const browsers = [];
+    const profiles = [];
+    const current = { label: 'current', dir: CURRENT_DIR };
+
+    beforeAll(async () => {
+        srv = await startServer();
+        nextDir = makeNextVersion();
+        brokenDir = makeBrokenVersion(nextDir);
+    });
+
+    afterEach(async () => {
+        while (browsers.length) await browsers.pop().close().catch(() => {});
+        srv.state.offline = false;
+        srv.state.slowMs = 0;
+    });
+
+    afterAll(async () => {
+        await new Promise(r => srv.server.close(r));
+        for (const dir of [nextDir, brokenDir, ...profiles]) fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const newProfile = () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smrm-profile-'));
+        profiles.push(dir);
+        return dir;
+    };
+
+    const launch = async (profile) => {
+        const browser = await puppeteer.launch({
+            headless: true,
+            userDataDir: profile,
+            protocolTimeout: 120000,
+            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+        });
+        browsers.push(browser);
+        return browser;
+    };
+
+    /**
+     * 画面を開き、読み込んだ中核ファイル（index.html など）の中身を集める。
+     * pageerror は配列に貯め、テストの最後に空であることを見る
+     */
+    const openPage = async (browser) => {
+        const page = await browser.newPage();
+        page.loaded = [];
+        page.errors = [];
+        page.on('pageerror', (e) => page.errors.push(e.message));
+        page.on('response', async (res) => {
+            const p = new URL(res.url()).pathname;
+            if (!CORE_PATHS.has(p) || res.status() !== 200) return;
+            try {
+                page.loaded.push({ file: p === '/' ? 'index.html' : p.slice(1), sha: sha(await res.buffer()) });
+            } catch (e) { /* 次の読み込みで中身が捨てられたもの */ }
+        });
+        // 通知のトーストとエクスポートの案内を止める（古い版も同じキーを読む）
+        await page.evaluateOnNewDocument(() => {
+            localStorage.setItem('smrm_notification_enabled', '0');
+            localStorage.setItem('smrm_export_reminder_enabled', '0');
+        });
+        return page;
+    };
+
+    const waitReady = (page) => page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', { timeout: 30000 });
+
+    /** 画面の読み込みを1回分数え直して、開く・読み直す */
+    const gotoApp = async (page) => {
+        page.loaded.length = 0;
+        await page.goto(srv.url, { waitUntil: 'load' });
+        await waitReady(page);
+    };
+
+    const waitControlled = (page) => page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 30000 });
+
+    /** Service Worker のキャッシュが1つだけ（＝その版の SW が有効になり、古いキャッシュを消し終えた）になるまで待つ */
+    const waitSingleCache = (page, suffix) => page.waitForFunction(async (s) => {
+        const keys = await caches.keys();
+        return keys.length === 1 && (!s || keys[0].endsWith(s));
+    }, { timeout: 30000, polling: 200 }, suffix || '');
+
+    /** この画面が読み込んだ中核ファイルが、すべて dir の版のものか（新旧が混ざっていないか） */
+    const expectLoadedFrom = async (page, dir) => {
+        const want = fingerprint(dir);
+        // 5つすべての中身が届くまで待つ（response のイベントは非同期に届く）
+        const deadline = Date.now() + 10000;
+        while (new Set(page.loaded.map(l => l.file)).size < CORE_FILES.length && Date.now() < deadline) {
+            // 届くのを待つ間隔（固定の待ちではなく、期限つきの読み直し）
+            await new Promise(r => setTimeout(r, 50));
+        }
+        const got = {};
+        for (const l of page.loaded) got[l.file] = l.sha;
+        expect(Object.keys(got).sort()).toEqual([...CORE_FILES].sort());
+        const mismatched = CORE_FILES.filter(f => got[f] !== want[f]);
+        expect(mismatched).toEqual([]);
+    };
+
+    /** 表示の版から、どの版のフォルダかを引く（古い版へ戻ったときの「混ざっていないか」の確認に使う） */
+    const dirOfBuild = (build) => {
+        const all = [current, ...listOldVersions()];
+        const hit = all.find(v => buildTimeOf(v.dir) === build);
+        if (!hit) throw new Error(`知らない版: ${build}`);
+        return hit.dir;
+    };
+    const currentCacheName = () => fs.readFileSync(path.join(CURRENT_DIR, 'sw.js'), 'utf8').match(/const CACHE_NAME = '([^']+)'/)[1];
+    const buildTimeOf = (dir) => fs.readFileSync(path.join(dir, 'version.js'), 'utf8').match(/buildTime: "([^"]*)"/)[1];
+    const runningBuild = (page) => page.evaluate(() => (window.APP_INFO || {}).buildTime);
+
+    /** 更新の案内が見えていて、押せる（ほかの要素の下に隠れていない） */
+    const bannerState = (page) => page.evaluate(() => {
+        const banner = document.getElementById('update-banner');
+        const btn = document.getElementById('update-banner-btn');
+        if (!banner || !btn || getComputedStyle(banner).display === 'none' || banner.getClientRects().length === 0) {
+            return { shown: false, clickable: false };
+        }
+        const r = btn.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { shown: true, clickable: !!hit && (hit === btn || btn.contains(hit)) };
+    });
+    const waitBanner = (page, timeout = 30000) => page.waitForFunction(() => {
+        const b = document.getElementById('update-banner');
+        return !!b && getComputedStyle(b).display !== 'none' && b.getClientRects().length > 0;
+    }, { timeout, polling: 100 });
+
+    /** 古い版にデータを1件入れる（版によらず同じ形の顧客） */
+    const putCustomer = (page, name) => page.evaluate((n) => new Promise((res, rej) => {
+        const r = indexedDB.open('smrm_db');
+        r.onsuccess = () => {
+            const tx = r.result.transaction('customers', 'readwrite');
+            const now = new Date().toISOString();
+            tx.objectStore('customers').put({ id: `keep-${n}`, name: n, customerCode: 'K-001', createdAt: now, updatedAt: now });
+            tx.oncomplete = () => res();
+            tx.onerror = () => rej(tx.error);
+        };
+        r.onerror = () => rej(r.error);
+    }), name);
+    const customerNames = (page) => page.evaluate(() => new Promise((res, rej) => {
+        const r = indexedDB.open('smrm_db');
+        r.onsuccess = () => {
+            const g = r.result.transaction('customers', 'readonly').objectStore('customers').getAll();
+            g.onsuccess = () => res(g.result.map(c => c.name));
+            g.onerror = () => rej(g.error);
+        };
+        r.onerror = () => rej(r.error);
+    }));
+
+    /**
+     * from の版を入れた端末を作る: 開いて SW とキャッシュを入れ、データを入れ、読み直して SW の制御下で開き直す
+     * @param {{reload?: boolean}} [opts] reload: false なら初めて開いた画面のまま返す
+     */
+    const installVersion = async (from, opts = {}) => {
+        srv.state.root = from.dir;
+        const profile = newProfile();
+        const browser = await launch(profile);
+        const page = await openPage(browser);
+        await gotoApp(page);
+        await waitControlled(page);
+        await waitSingleCache(page);
+        await putCustomer(page, '残る太郎');
+        if (opts.reload !== false) {
+            await gotoApp(page);
+            await expectLoadedFrom(page, from.dir);
+        }
+        expect(await runningBuild(page)).toBe(buildTimeOf(from.dir));
+        return { profile, browser, page };
+    };
+
+    /** 案内の「今すぐ更新」を押し、読み直しが終わるのを待つ */
+    const pressUpdate = async (page) => {
+        page.loaded.length = 0;
+        const nav = page.waitForNavigation({ waitUntil: 'load', timeout: 30000 });
+        await page.click('#update-banner-btn');
+        await nav;
+        await waitReady(page);
+    };
+
+    /**
+     * 古い版の画面で「今すぐ更新」を押し、dir の版へ移るまでを利用者と同じ操作で進める。
+     * 古い版のコードは、新しい SW の取り込み中に押すと古い版のまま読み直し、案内がもう一度出る（今の版で直した不具合）。
+     * また古い版の案内は、画面が下へ送られているとヘッダーの下に潜る。押すとヘッダーに当たり先頭へ戻るので、利用者は先頭で押し直す
+     * @returns {Promise<'press'|'press-twice'|'reopen'>} どう移ったか
+     */
+    const pressUntilOn = async (page, dir) => {
+        await waitBanner(page);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await pressUpdate(page);
+        if (await runningBuild(page) === buildTimeOf(dir)) return 'press';
+        // 古い版へ戻った。古い版はそろっている（混ざっていない）
+        await expectLoadedFrom(page, dirOfBuild(await runningBuild(page)));
+        // 新しい SW が有効になり切るのを待つ。その間の出来事で案内が出ていればもう一度押す。
+        // 古い版のコードは、読み直しの最中に有効になると出来事を取りこぼして案内を出さない。そのときは利用者がアプリを開き直す
+        await waitSingleCache(page, currentCacheName());
+        if ((await bannerState(page)).shown) {
+            await page.evaluate(() => window.scrollTo(0, 0));
+            await pressUpdate(page);
+            expect(await runningBuild(page)).toBe(buildTimeOf(dir));
+            return 'press-twice';
+        }
+        await gotoApp(page);
+        return 'reopen';
+    };
+
+    /** 設定タブの「更新を確認」を押し、結果の文言が出るまで待って返す */
+    const pressCheck = async (page) => {
+        await page.evaluate(() => document.querySelector('.tab-nav button[data-tab="settings"]').click());
+        await page.waitForSelector('#tab-settings.active');
+        await page.$eval('#update-check-status', el => { el.textContent = ''; });
+        await page.click('#check-update-btn');
+        await page.waitForFunction(() => {
+            const t = document.getElementById('update-check-status').textContent;
+            return t !== '' && !/確認中|準備/.test(t);
+        }, { timeout: 60000 });
+        return page.$eval('#update-check-status', el => el.textContent);
+    };
+
+    /** 新しい版へ移り終えた画面: 全ファイルがその版・データが残る・案内は出ていない・確認すると最新 */
+    const expectSettledOn = async (page, dir) => {
+        await expectLoadedFrom(page, dir);
+        expect(await runningBuild(page)).toBe(buildTimeOf(dir));
+        expect(await customerNames(page)).toContain('残る太郎');
+        expect(await page.$$eval('#customer-list .customer-card', els => els.some(e => e.textContent.includes('残る太郎')))).toBe(true);
+        expect(await pressCheck(page)).toBe('最新バージョンです');
+        expect((await bannerState(page)).shown).toBe(false);
+        expect(page.errors).toEqual([]);
+    };
+
+    // ============================================================
+    // 古い本番の版 → 今の版
+    // ============================================================
+    const oldVersions = listOldVersions();
+
+    test('UPD-000: 古い本番の版が書き出されている（scripts/test.sh で回す）', () => {
+        expect(oldVersions.length).toBeGreaterThanOrEqual(2);
+        for (const v of oldVersions) expect(fs.existsSync(path.join(v.dir, 'sw.js'))).toBe(true);
+    });
+
+    for (const from of oldVersions) {
+        test(`UPD-OLD-${from.label}: 古い版（${from.label}）を入れた端末を開き直すと案内が出て、押すと今の版へそろって移り、データが残る`, async () => {
+            const { profile, browser } = await installVersion(from);
+            await browser.close();
+            browsers.pop();
+
+            srv.state.root = current.dir;
+            const page = await openPage(await launch(profile));
+            await gotoApp(page);
+            // 開き直した画面はキャッシュの古い版のまま、そろって古い（混ざらない）
+            await expectLoadedFrom(page, from.dir);
+            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir)}`);
+            await expectSettledOn(page, current.dir);
+        });
+
+        test(`UPD-OLD-${from.label}-dismissed: 古い版の画面で案内を閉じると古い版のまま残るが、開き直すと今の版でそろって開く`, async () => {
+            const { profile, browser, page } = await installVersion(from);
+            srv.state.root = current.dir;
+            await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+            await waitBanner(page);
+            await waitSingleCache(page, currentCacheName());
+            await page.click('#update-banner-close');
+            // 古い版のコードは、閉じたあとの「更新を確認」で古い版のまま「最新」と出す（今の版で直した不具合。古い版は直せない）
+            const status = await pressCheck(page);
+            expect(await runningBuild(page)).toBe(buildTimeOf(from.dir));
+            console.log(`[UPD] ${from.label}: 案内を閉じたあとの「更新を確認」= ${status}`);
+            await browser.close();
+            browsers.pop();
+
+            // 開き直すと、新しい SW が今の版をそろって返す（古い版のまま固まらない）
+            const reopened = await openPage(await launch(profile));
+            await gotoApp(reopened);
+            await expectSettledOn(reopened, current.dir);
+        });
+
+        test(`UPD-OLD-${from.label}-offline: 古い版の端末をオフラインで開くと古い版のまま動き、つながってから確認すると移れる`, async () => {
+            const { profile, browser } = await installVersion(from);
+            await browser.close();
+            browsers.pop();
+
+            srv.state.root = current.dir;
+            srv.state.offline = true;
+            const page = await openPage(await launch(profile));
+            await gotoApp(page);
+            await expectLoadedFrom(page, from.dir);
+            expect(await customerNames(page)).toContain('残る太郎');
+            expect(await pressCheck(page)).toBe('確認に失敗しました');
+            expect((await bannerState(page)).shown).toBe(false);
+
+            srv.state.offline = false;
+            await pressCheck(page);
+            await waitBanner(page);
+            // 古い版のコードは取り込み中に押すと古い版へ戻るので、そのときは利用者と同じくもう一度押す
+            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir)}`);
+            await expectSettledOn(page, current.dir);
+        });
+    }
+
+    // ============================================================
+    // 今の版 → 次の版（今の版に入っている更新の仕組みを確かめる）
+    // ============================================================
+    const next = () => ({ label: 'next', dir: nextDir });
+
+    test('UPD-NEXT-reopen: 今の版の端末を開き直すと案内が出て、押すと次の版へそろって移る', async () => {
+        const { profile, browser } = await installVersion(current);
+        await browser.close();
+        browsers.pop();
+        srv.state.root = next().dir;
+        const page = await openPage(await launch(profile));
+        await gotoApp(page);
+        await expectLoadedFrom(page, current.dir);
+        await waitBanner(page);
+        expect((await bannerState(page)).clickable).toBe(true);
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-check-scrolled: 設定の下で「更新を確認」を押すと、案内がヘッダーに隠れず押せて、1回で次の版へ移る', async () => {
+        const { page } = await installVersion(current);
+        srv.state.root = next().dir;
+        expect(await pressCheck(page)).toMatch(/新しいバージョン/);
+        // 「更新を確認」は設定の下のほうにあり、押したとき画面は下へ送られている
+        expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+        await waitBanner(page);
+        expect(await bannerState(page)).toEqual({ shown: true, clickable: true });
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-dismissed: 案内を閉じたあとに「更新を確認」を押しても「最新」とは言わず、案内を出し直して移れる', async () => {
+        const { page } = await installVersion(current);
+        srv.state.root = next().dir;
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await waitBanner(page);
+        // 次の版の SW が有効になり切ってから閉じる（このあと SW の出来事はもう起きない）
+        await waitSingleCache(page, '-next');
+        await page.click('#update-banner-close');
+        expect((await bannerState(page)).shown).toBe(false);
+        expect(await runningBuild(page)).toBe(buildTimeOf(current.dir));
+
+        const status = await pressCheck(page);
+        expect(status).not.toBe('最新バージョンです');
+        await waitBanner(page);
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-first-session: 初めて開いた画面のまま裏で次の版が入っても、案内が出る', async () => {
+        const { page } = await installVersion(current, { reload: false });
+        srv.state.root = next().dir;
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await waitSingleCache(page, '-next');
+        await waitBanner(page);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-slow: 次の版の取り込み中に「今すぐ更新」を押しても、古い版へ読み直さず1回で次の版へ移る', async () => {
+        const { page } = await installVersion(current);
+        srv.state.root = next().dir;
+        srv.state.slowMs = 1500;
+        // 取り込み（install）を始めさせ、終わる前に押す
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await page.waitForFunction(() => navigator.serviceWorker.getRegistration().then(r => !!r.installing), { timeout: 30000, polling: 50 });
+        // 取り込み中に案内が出ている状態（「更新を確認」が取り込み中に案内を出す）を作る
+        await page.evaluate(() => { showUpdateBanner(); window.scrollTo(0, 0); });
+        await pressUpdate(page);
+        srv.state.slowMs = 0;
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-two-tabs: 2つのタブで開いていて片方で移ると、もう片方にも案内が出て、押すと移れる', async () => {
+        const { browser, page } = await installVersion(current);
+        const page2 = await openPage(browser);
+        await gotoApp(page2);
+        await expectLoadedFrom(page2, current.dir);
+
+        srv.state.root = next().dir;
+        await page2.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await waitBanner(page2);
+        await page2.evaluate(() => window.scrollTo(0, 0));
+        await pressUpdate(page2);
+        await expectSettledOn(page2, next().dir);
+
+        // 残ったタブは古い版のまま動いていて、案内が出ている
+        await page.bringToFront();
+        await waitBanner(page);
+        expect(await runningBuild(page)).toBe(buildTimeOf(current.dir));
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-tab-return: 別のタブから戻ると更新を確かめ、案内が出る', async () => {
+        const { browser, page } = await installVersion(current);
+        srv.state.root = next().dir;
+        const other = await browser.newPage();
+        await other.goto('about:blank');
+        await other.bringToFront();
+        await page.waitForFunction(() => document.visibilityState === 'hidden');
+        await page.bringToFront();
+        await page.waitForFunction(() => document.visibilityState === 'visible');
+        await waitBanner(page);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-offline: 今の版の端末をオフラインで開いても動き、確認は失敗と出て、つながれば移れる', async () => {
+        const { profile, browser } = await installVersion(current);
+        await browser.close();
+        browsers.pop();
+        srv.state.root = next().dir;
+        srv.state.offline = true;
+        const page = await openPage(await launch(profile));
+        await gotoApp(page);
+        await expectLoadedFrom(page, current.dir);
+        expect(await customerNames(page)).toContain('残る太郎');
+        expect(await pressCheck(page)).toBe('確認に失敗しました');
+        expect((await bannerState(page)).shown).toBe(false);
+        srv.state.offline = false;
+        expect(await pressCheck(page)).toMatch(/新しいバージョン/);
+        await waitBanner(page);
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+    test('UPD-NEXT-install-fails-check: 次の版の取り込みに失敗したら、「更新を確認」は「最新」と言わず失敗と出す', async () => {
+        const { page } = await installVersion(current);
+        srv.state.root = brokenDir;
+        expect(await pressCheck(page)).toBe('確認に失敗しました');
+        expect((await bannerState(page)).shown).toBe(false);
+        expect(await runningBuild(page)).toBe(buildTimeOf(current.dir));
+        expect(page.errors).toEqual([]);
+    });
+
+    test('UPD-NEXT-install-fails-apply: 取り込み中に「今すぐ更新」を押して取り込みが失敗したら、読み直さず押し直せる', async () => {
+        const { page } = await installVersion(current);
+        srv.state.root = brokenDir;
+        srv.state.slowMs = 1000;
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await page.waitForFunction(() => navigator.serviceWorker.getRegistration().then(r => !!r.installing), { timeout: 30000, polling: 50 });
+        await page.evaluate(() => { showUpdateBanner(); window.scrollTo(0, 0); });
+        let navigated = false;
+        page.once('framenavigated', () => { navigated = true; });
+        await page.click('#update-banner-btn');
+        await page.waitForFunction(() => document.getElementById('update-banner').textContent.includes('新しいバージョンを取り込めませんでした'), { timeout: 30000 });
+        expect(navigated).toBe(false);
+        expect(await page.$eval('#update-banner-btn', b => ({ disabled: b.disabled, text: b.textContent }))).toEqual({ disabled: false, text: '今すぐ更新' });
+        expect(await runningBuild(page)).toBe(buildTimeOf(current.dir));
+
+        // 配信が直れば、確認して移れる
+        srv.state.slowMs = 0;
+        srv.state.root = next().dir;
+        expect(await pressCheck(page)).toMatch(/新しいバージョン/);
+        await pressUpdate(page);
+        await expectSettledOn(page, next().dir);
+    });
+});
