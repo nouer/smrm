@@ -313,26 +313,30 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
      * 古い版の画面で「今すぐ更新」を押し、dir の版へ移るまでを利用者と同じ操作で進める。
      * 古い版のコードは、新しい SW の取り込み中に押すと古い版のまま読み直し、案内がもう一度出る（今の版で直した不具合）。
      * また古い版の案内は、画面が下へ送られているとヘッダーの下に潜る。押すとヘッダーに当たり先頭へ戻るので、利用者は先頭で押し直す
-     * @returns {Promise<'press'|'press-twice'|'reopen'>} どう移ったか
+     * @returns {Promise<string>} どう移ったか（例: press、press→reopen）
      */
     const pressUntilOn = async (page, dir) => {
+        const steps = [];
         await waitBanner(page);
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await pressUpdate(page);
-        if (await runningBuild(page) === buildTimeOf(dir)) return 'press';
-        // 古い版へ戻った。古い版はそろっている（混ざっていない）
-        await expectLoadedFrom(page, dirOfBuild(await runningBuild(page)));
-        // 新しい SW が有効になり切るのを待つ。その間の出来事で案内が出ていればもう一度押す。
-        // 古い版のコードは、読み直しの最中に有効になると出来事を取りこぼして案内を出さない。そのときは利用者がアプリを開き直す
-        await waitSingleCache(page, currentCacheName());
-        if ((await bannerState(page)).shown) {
-            await page.evaluate(() => window.scrollTo(0, 0));
-            await pressUpdate(page);
-            expect(await runningBuild(page)).toBe(buildTimeOf(dir));
-            return 'press-twice';
+        for (let round = 0; round < 3; round++) {
+            if ((await bannerState(page)).shown) {
+                await page.evaluate(() => window.scrollTo(0, 0));
+                await pressUpdate(page);
+                steps.push('press');
+            } else {
+                // 古い版のコードは、読み直しの最中に新しい SW が有効になると出来事を取りこぼして案内を出さない。
+                // そのとき利用者はアプリを開き直す
+                await gotoApp(page);
+                steps.push('reopen');
+            }
+            if (await runningBuild(page) === buildTimeOf(dir)) return steps.join('→');
+            // 古い版へ戻った。古い版はそろっている（混ざっていない）
+            await expectLoadedFrom(page, dirOfBuild(await runningBuild(page)));
+            // 取り込み中・待機中の SW が無くなる（有効になるか、失敗して捨てられる）まで待ってから次の操作へ
+            await page.waitForFunction(() => navigator.serviceWorker.getRegistration()
+                .then(r => !!r && !r.installing && !r.waiting), { timeout: 30000, polling: 200 });
         }
-        await gotoApp(page);
-        return 'reopen';
+        throw new Error(`3回の操作で新しい版へ移らない: ${steps.join('→')}`);
     };
 
     /** 設定タブの「更新を確認」を押し、結果の文言が出るまで待って返す */
