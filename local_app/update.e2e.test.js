@@ -34,6 +34,12 @@ const TYPES = {
     '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
     '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon'
 };
+/** サンプル（sample_data.json）の施術記録の件数 */
+const SAMPLE_RECORDS = 10000;
+/** 「今すぐ更新」を押してから新しい版の画面が使えるようになるまでの期限（データが多い端末でも） */
+const UPDATE_DEADLINE_MS = 20000;
+/** 新しい Service Worker が取り込み（installed）から有効（activated）になるまでの期限 */
+const ACTIVATE_DEADLINE_MS = 10000;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 /** 古い本番の版（scripts/test.sh が書き出したもの）。古い順に並べる */
@@ -171,7 +177,7 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
      * 画面を開き、読み込んだ中核ファイル（index.html など）の中身を集める。
      * pageerror は配列に貯め、テストの最後に空であることを見る
      */
-    const openPage = async (browser) => {
+    const openPage = async (browser, opts = {}) => {
         const page = await browser.newPage();
         page.loaded = [];
         page.errors = [];
@@ -186,14 +192,22 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
                 page.loaded.push({ file: p === '/' ? 'index.html' : p.slice(1), sha: sha(await res.buffer()) });
             } catch (e) { /* 次の読み込みで中身が捨てられたもの */ }
         });
-        // 通知のトーストとエクスポートの案内を止める（古い版も同じキーを読む）
-        await page.evaluateOnNewDocument(() => {
+        // 通知のトーストとエクスポートの案内を止める（古い版も同じキーを読む）。
+        // opts.notices: 実際の端末と同じく止めない。お知らせはまだ読んでいない扱いにする（このタブで最初の1回だけ）
+        await page.evaluateOnNewDocument((notices) => {
             document.addEventListener('securitypolicyviolation', (e) => {
                 console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
             });
-            localStorage.setItem('smrm_notification_enabled', '0');
-            localStorage.setItem('smrm_export_reminder_enabled', '0');
-        });
+            if (!notices) {
+                localStorage.setItem('smrm_notification_enabled', '0');
+                localStorage.setItem('smrm_export_reminder_enabled', '0');
+            } else if (!sessionStorage.getItem('e2e-notices')) {
+                sessionStorage.setItem('e2e-notices', '1');
+                localStorage.setItem('smrm_notification_enabled', '1');
+                localStorage.setItem('smrm_export_reminder_enabled', '1');
+                localStorage.removeItem('smrm_notification_hash');
+            }
+        }, !!opts.notices);
         return page;
     };
 
@@ -279,9 +293,29 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         r.onerror = () => rej(r.error);
     }));
 
+    const recordCount = (page) => page.evaluate(() => new Promise((res, rej) => {
+        const r = indexedDB.open('smrm_db');
+        r.onsuccess = () => {
+            const c = r.result.transaction('treatment_records', 'readonly').objectStore('treatment_records').count();
+            c.onsuccess = () => res(c.result);
+            c.onerror = () => rej(c.error);
+        };
+        r.onerror = () => rej(r.error);
+    }));
+    /** サンプル（顧客100名・施術記録10,000件・写真）を、画面の「サンプルデータ」と同じ経路で入れる */
+    const importSample = (page) => page.evaluate(async () => {
+        const raw = await (await fetch('/sample_data.json')).json();
+        const v = await validateImportAgainstDb(raw);
+        if (!v.valid) throw new Error(v.error);
+        return performImport(v.data);
+    });
+    /** お知らせのトーストが出るまで待つ */
+    const waitNoticeToast = (page) => page.waitForFunction(
+        () => !!document.querySelector('#toast-container .toast-clickable.show'), { timeout: 30000, polling: 100 });
+
     /**
      * from の版を入れた端末を作る: 開いて SW とキャッシュを入れ、データを入れ、読み直して SW の制御下で開き直す
-     * @param {{reload?: boolean}} [opts] reload: false なら初めて開いた画面のまま返す
+     * @param {{reload?: boolean, sample?: boolean}} [opts] reload: false なら初めて開いた画面のまま返す。sample: サンプル（施術記録10,000件）も入れる
      */
     const installVersion = async (from, opts = {}) => {
         srv.state.root = from.dir;
@@ -292,6 +326,10 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         await waitControlled(page);
         await waitSingleCache(page);
         await putCustomer(page, '残る太郎');
+        if (opts.sample) {
+            const result = await importSample(page);
+            expect(result.importedRecords).toBe(SAMPLE_RECORDS);
+        }
         if (opts.reload !== false) {
             await gotoApp(page);
             await expectLoadedFrom(page, from.dir);
@@ -352,12 +390,19 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         return page.$eval('#update-check-status', el => el.textContent);
     };
 
-    /** 新しい版へ移り終えた画面: 全ファイルがその版・データが残る・案内は出ていない・確認すると最新 */
-    const expectSettledOn = async (page, dir) => {
+    /**
+     * 新しい版へ移り終えた画面: 全ファイルがその版・データが残る・案内は出ていない・確認すると最新
+     * @param {{records?: number}} [opts] records: 施術記録がこの件数残っていること（サンプルを入れた端末。顧客が多く一覧の先頭に出るとは限らないので、一覧の表示は見ない）
+     */
+    const expectSettledOn = async (page, dir, opts = {}) => {
         await expectLoadedFrom(page, dir);
         expect(await runningBuild(page)).toBe(buildTimeOf(dir));
         expect(await customerNames(page)).toContain('残る太郎');
-        expect(await page.$$eval('#customer-list .customer-card', els => els.some(e => e.textContent.includes('残る太郎')))).toBe(true);
+        if (opts.records !== undefined) {
+            expect(await recordCount(page)).toBe(opts.records);
+        } else {
+            expect(await page.$$eval('#customer-list .customer-card', els => els.some(e => e.textContent.includes('残る太郎')))).toBe(true);
+        }
         expect(await pressCheck(page)).toBe('最新バージョンです');
         expect((await bannerState(page)).shown).toBe(false);
         expect(page.errors).toEqual([]);
@@ -431,6 +476,98 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         });
     }
 
+    // データが多い端末（サンプルの施術記録10,000件と写真）でも、押してから期限内に移り、データが残る
+    if (oldVersions.length) {
+        const newest = oldVersions[0];
+        test(`UPD-OLD-${newest.label}-heavy: 施術記録10,000件の入った古い版（${newest.label}）の端末でも、押してから期限内に今の版へそろって移り、データが残る`, async () => {
+            const { profile, browser } = await installVersion(newest, { sample: true });
+            await browser.close();
+            browsers.pop();
+
+            srv.state.root = current.dir;
+            const page = await openPage(await launch(profile));
+            await gotoApp(page);
+            await expectLoadedFrom(page, newest.dir);
+            await waitBanner(page);
+            const started = Date.now();
+            console.log(`[UPD] ${newest.label} heavy: 移り方 = ${await pressUntilOn(page, current.dir)}・${Date.now() - started}ms`);
+            expect(Date.now() - started).toBeLessThan(UPDATE_DEADLINE_MS);
+            await expectSettledOn(page, current.dir, { records: SAMPLE_RECORDS });
+        });
+    }
+
+    // 直近の本番の版の画面では、未読のお知らせのトーストが案内の「今すぐ更新」を覆う（古い版の CSS とコードは端末に残っていて直せない。
+    // 強制の読み直しは入力途中のデータを消すのでしない）。1回目はトーストに当たってお知らせが開き、トーストが閉じる。2回目で移れる
+    if (oldVersions.length) {
+        const newest = oldVersions[0];
+        test(`UPD-OLD-${newest.label}-notices: 古い版（${newest.label}）の画面でお知らせのトーストが案内を覆っていても、1回目でトーストが閉じ、2回目で今の版へ移れる`, async () => {
+            const { profile, browser } = await installVersion(newest);
+            await browser.close();
+            browsers.pop();
+            srv.state.root = current.dir;
+            const reopened = await launch(profile);
+            const page = await openPage(reopened, { notices: true });
+            await gotoApp(page);
+            await expectLoadedFrom(page, newest.dir);
+            await waitNoticeToast(page);
+            await waitBanner(page);
+            await page.evaluate(() => window.scrollTo(0, 0));
+            // 古い版では覆われている（この試験の前提。直せない古いコードの動き）
+            expect(await bannerState(page)).toEqual({ shown: true, clickable: false });
+            const noticeTab = reopened.waitForTarget(t => /\/notify\.html$/.test(t.url()), { timeout: 30000 });
+            await page.click('#update-banner-btn');
+            await noticeTab;
+            await page.waitForFunction(() => !document.querySelector('#toast-container .toast-clickable'), { timeout: 30000 });
+            expect(await runningBuild(page)).toBe(buildTimeOf(newest.dir));
+            // トーストが閉じたので、案内は押せる
+            await page.bringToFront();
+            expect(await bannerState(page)).toEqual({ shown: true, clickable: true });
+            // 2回目の1回だけで移る（開き直しなどの救済を入れない）
+            await pressUpdate(page);
+            await expectSettledOn(page, current.dir);
+        });
+    }
+
+    // 古い版のコードは、案内が出た瞬間（新しい SW が installed になった直後）に押すと、有効になるのを待たずに読み直す。
+    // その読み直しが、止まりかけた古い SW を起こし直すと、Chrome は古い SW の待ち時間（約30秒）が過ぎるまで新しい SW を有効にしなかった。
+    // 新しい sw.js は installed の後で skipWaiting を呼び直し、古い SW をすぐ止めさせる
+    if (oldVersions.length) {
+        const newest = oldVersions[0];
+        test(`UPD-OLD-${newest.label}-reload-at-installed: 古い版（${newest.label}）の画面が、新しい SW の installed の瞬間に読み直しても、新しい SW が期限内に有効になる（3回）`, async () => {
+            for (let round = 0; round < 3; round++) {
+                const { profile, browser } = await installVersion(newest);
+                await browser.close();
+                browsers.pop();
+                srv.state.root = current.dir;
+                const page = await openPage(await launch(profile));
+                await gotoApp(page);
+                await expectLoadedFrom(page, newest.dir);
+                // 古い版のコードが案内を出して押されたのと同じ時点で読み直す
+                const reloaded = page.waitForNavigation({ waitUntil: 'load', timeout: 30000 });
+                await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => {
+                    const watch = (w) => w.addEventListener('statechange', () => {
+                        if (w.state !== 'installed') return;
+                        sessionStorage.setItem('e2e-installed-at', String(Date.now()));
+                        location.reload();
+                    });
+                    if (r.installing) watch(r.installing);
+                    else r.addEventListener('updatefound', () => watch(r.installing));
+                    r.update().catch(() => {});
+                }));
+                await reloaded;
+                const installedAt = Number(await page.evaluate(() => sessionStorage.getItem('e2e-installed-at')));
+                expect(installedAt).toBeGreaterThan(0);
+                await page.waitForFunction(() => navigator.serviceWorker.getRegistration()
+                    .then(r => !!r && !r.installing && !r.waiting && !!r.active && r.active.state === 'activated'),
+                { timeout: 60000, polling: 100 });
+                const elapsed = Date.now() - installedAt;
+                console.log(`[UPD] ${newest.label} reload-at-installed ${round}: installed から有効まで ${elapsed}ms`);
+                expect(elapsed).toBeLessThan(ACTIVATE_DEADLINE_MS);
+                await browsers.pop().close();
+            }
+        });
+    }
+
     // ============================================================
     // 今の版 → 次の版（今の版に入っている更新の仕組みを確かめる）
     // ============================================================
@@ -448,6 +585,28 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         expect((await bannerState(page)).clickable).toBe(true);
         await pressUpdate(page);
         await expectSettledOn(page, next().dir);
+    });
+
+    test('UPD-NEXT-notices-heavy: お知らせのトーストとエクスポートのお勧めが出ている、施術記録10,000件の端末でも、案内が隠れず押せて、期限内に1回で次の版へ移る', async () => {
+        const { profile, browser } = await installVersion(current, { sample: true });
+        await browser.close();
+        browsers.pop();
+        srv.state.root = next().dir;
+        // 実際の端末と同じく、お知らせ（まだ読んでいない）とエクスポートのお勧めを止めずに開く
+        const page = await openPage(await launch(profile), { notices: true });
+        await gotoApp(page);
+        await expectLoadedFrom(page, current.dir);
+        await waitNoticeToast(page);
+        await waitBanner(page);
+        // お知らせのトーストが案内の「今すぐ更新」に重なると、押してもお知らせが開くだけで読み直さない（本番 2026-12-07）
+        expect(await bannerState(page)).toEqual({ shown: true, clickable: true });
+        const started = Date.now();
+        await pressUpdate(page);
+        console.log(`[UPD] notices-heavy: 押してから ${Date.now() - started}ms`);
+        expect(Date.now() - started).toBeLessThan(UPDATE_DEADLINE_MS);
+        // 押したのは案内で、お知らせのページは開いていない
+        expect((await page.browser().pages()).map(p => new URL(p.url()).pathname)).not.toContain('/notify.html');
+        await expectSettledOn(page, next().dir, { records: SAMPLE_RECORDS });
     });
 
     test('UPD-NEXT-check-scrolled: 設定の下で「更新を確認」を押すと、案内がヘッダーに隠れず押せて、1回で次の版へ移る', async () => {

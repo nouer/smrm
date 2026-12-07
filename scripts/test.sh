@@ -30,7 +30,7 @@ step() {
 
 # アップデートの E2E（update.e2e.test.js）が配信する「古い本番の版」を git から書き出す。
 # 新しい版を本番へ出したら、その前の本番のコミットを先頭に足す（古いものは残す: 古い端末が残っている）
-UPDATE_FROM_COMMITS="${UPDATE_FROM_COMMITS:-40a3ebeccc7e216086511ca73db1a45a7fdee86c 651f97319a7603635fa8a1f66c2b73d8a09079a7 e87b7867b52c9d8a4cac1e1573037e98abf20d4e 785041d9a54dd0cb8b55aeca605acfb72737b923}"
+UPDATE_FROM_COMMITS="${UPDATE_FROM_COMMITS:-8ea18abef76b90b78ce54b8fbeb23648f0c0072b f510561b90673f6a27df346c35d4bd410ee7276b 40a3ebeccc7e216086511ca73db1a45a7fdee86c 651f97319a7603635fa8a1f66c2b73d8a09079a7 e87b7867b52c9d8a4cac1e1573037e98abf20d4e 785041d9a54dd0cb8b55aeca605acfb72737b923}"
 export_old_versions() {
   local out=.e2e-versions commit
   rm -rf "${out}"
