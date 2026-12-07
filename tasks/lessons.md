@@ -51,3 +51,9 @@
 - `style="display:none"` を CSS の `display: none` へ移すと、JS が `el.style.display = ''` で見せていた箇所は CSS の none に戻って見えなくなる。見せる側は `'block'`・`'flex'` を明示する
 - インラインの `<style>`（先読みの CSS）は style.css と同じ内容だったので外してよかった。外す前後は `tools/compare_screens.js` で画素を比べる。前の版を厳しい CSP で配信すると違反と画素の差が出ることも確かめ、比べ方が効いていることを先に見ておく
 - 生成される HTML（manual・promotion）は生成スクリプト（md-to-html.py）から直す。HTML だけ直すと次の生成で戻る
+
+## シナリオのテストは describe の中だけ順に進め、describe どうしは独立させる（2026-12-07）
+
+- usecases は UC3 が UC2 の山田花子を、UC4 が UC3 の記録を使っていたので、1つだけ流すと落ちた。各 describe の頭で DB を空にして前提データを入れる（`startScenario`）
+- 前提データは、前の describe が画面で作るものと同じ値にする（UC2 で入れる電話番号・アレルギーなど）。違うと「独立させたら通らなくなった」の原因が分からなくなる
+- それ以外のテストは `jest --randomize --seed=<数>` で順序をばらして確かめる。落ちたらログの Seed で再現する

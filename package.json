@@ -5,6 +5,7 @@
   "main": "local_app/script.js",
   "scripts": {
     "test": "jest --coverage",
+    "test:shuffle": "jest --selectProjects unit e2e --randomize --showSeed --coverage=false",
     "test:usecases": "jest --config='{\"testEnvironment\":\"node\",\"testMatch\":[\"**/usecases.e2e.test.js\"],\"testPathIgnorePatterns\":[\"/node_modules/\",\"/\\\\.e2e-versions/\"]}' --forceExit --runInBand"
   },
   "jest": {

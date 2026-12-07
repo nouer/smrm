@@ -2,6 +2,12 @@
  * usecases.e2e.test.js - シンプルカルテ管理 (SMRM) ユースケースE2Eテスト
  *
  * 実際のユーザーワークフローを順次実行し、状態を共有しながら検証する（順序に意味のあるシナリオ）。
+ *
+ * 順序の決まり:
+ *   - 1つの describe（UC1〜UC7）の中のテストは、書いた順に進む1本の流れ。前のテストが作った状態を次が使う
+ *   - describe どうしは独立している。各 describe の beforeAll が startScenario() で DB を空にし、
+ *     その流れの前提となるデータ（SCENARIO_FIXTURES）だけを入れてから始める。前の describe の結果には頼らない
+ *   - describe を1つだけ流しても通る（-t "UC4" など）
  * 待ちは条件で待つ（固定の時間で待たない）。
  * 実行: docker compose run --rm smrm-test npm run test:usecases
  */
@@ -354,8 +360,82 @@ describe('ユースケースE2E: smrm', () => {
 
     // ============================================================
     // UC1: 初期設定 — メニュー・各種設定（5テスト）
+    // ========== シナリオの前提データ ==========
+    // 各 describe はここから選んだデータだけで始める（前の describe が作ったものに頼らない）
+
+    /** UC2 で登録する山田花子と同じ内容（UC3 以降の前提） */
+    const FIXTURE_HANAKO = {
+        id: 'uc-hanako', customerCode: 'C0001', name: '山田花子', nameKana: 'やまだ はなこ', gender: 'female',
+        phone: '090-1111-2222', email: 'hanako@example.com', address: '東京都渋谷区神宮前1-1-1',
+        allergies: [{ allergen: 'スギ花粉' }, { allergen: '金属' }],
+        medicalHistory: [{ condition: '腰椎椎間板ヘルニア' }],
+        createdAt: '2026-01-05T00:00:00.000Z', updatedAt: '2026-01-05T00:00:00.000Z'
+    };
+    /** UC1 で作るメニューと同じ内容 */
+    const FIXTURE_MENUS = {
+        id: 'treatment_menus',
+        menus: [
+            { id: 'uc-menu-1', name: '全身もみほぐし', defaultDuration: 60, sortOrder: 0 },
+            { id: 'uc-menu-2', name: 'ヘッドスパ', defaultDuration: 30, sortOrder: 1 }
+        ]
+    };
+    /** UC3 で保存する2件の記録と同じ内容 */
+    const FIXTURE_RECORDS = [
+        {
+            id: 'uc-record-1', customerId: 'uc-hanako', visitedAt: '2026-01-05T01:00:00.000Z',
+            chiefComplaint: '首と肩が重い、頭痛もある', bodyFindings: '僧帽筋の緊張が強い、C4-C6付近に圧痛',
+            treatmentContent: '全身もみほぐし60分、首・肩重点施術', afterNotes: '次回は2週間後、ストレッチ指導予定',
+            treatmentMenuId: 'uc-menu-1', treatmentMenu: '全身もみほぐし', duration: 60,
+            bodyCondition: { painLevel: 7, stiffnessLevel: 8, fatigueLevel: 5, areas: ['首', '右肩', '腰'], notes: null },
+            createdAt: '2026-01-05T01:00:00.000Z', updatedAt: '2026-01-05T01:00:00.000Z'
+        },
+        {
+            id: 'uc-record-2', customerId: 'uc-hanako', visitedAt: '2026-01-19T01:00:00.000Z',
+            chiefComplaint: '前回より軽くなった', bodyFindings: null,
+            treatmentContent: 'ヘッドスパ30分', afterNotes: '良好、月1ペースで継続',
+            treatmentMenuId: null, treatmentMenu: null, duration: null,
+            bodyCondition: { painLevel: 0, stiffnessLevel: 0, fatigueLevel: 0, areas: [], notes: null },
+            createdAt: '2026-01-19T01:00:00.000Z', updatedAt: '2026-01-19T01:00:00.000Z'
+        }
+    ];
+    const SCENARIO_FIXTURES = {
+        empty: { customers: [], records: [], settings: [] },
+        customerAndMenus: { customers: [FIXTURE_HANAKO], records: [], settings: [FIXTURE_MENUS] },
+        withRecords: { customers: [FIXTURE_HANAKO], records: FIXTURE_RECORDS, settings: [FIXTURE_MENUS] }
+    };
+
+    /**
+     * describe の頭で呼ぶ: DB を空にして前提データだけを入れ、開き直す。select を渡せばその顧客を選ぶ
+     * @param {{customers: object[], records: object[], settings: object[]}} fixture
+     * @param {{select?: string}} [opts]
+     */
+    const startScenario = async (fixture, opts = {}) => {
+        await page.evaluate(async (data) => {
+            const db = await new Promise((resolve, reject) => {
+                const req = indexedDB.open('smrm_db');
+                req.onsuccess = e => resolve(e.target.result);
+                req.onerror = e => reject(e.target.error);
+            });
+            const stores = Array.from(db.objectStoreNames);
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(stores, 'readwrite');
+                for (const name of stores) tx.objectStore(name).clear();
+                data.customers.forEach(c => tx.objectStore('customers').put(c));
+                data.records.forEach(r => tx.objectStore('treatment_records').put(r));
+                data.settings.forEach(v => tx.objectStore('app_settings').put(v));
+                tx.oncomplete = () => resolve();
+                tx.onerror = e => reject(e.target.error);
+            });
+            db.close();
+        }, fixture);
+        await waitForApp();
+        if (opts.select) await selectCustomerByName(opts.select);
+    };
+
     // ============================================================
     describe('UC1: 初期設定', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.empty));
         test('UC1-01: メニュー「全身もみほぐし」追加', async () => {
             await clickTab('settings');
 
@@ -447,6 +527,8 @@ describe('ユースケースE2E: smrm', () => {
     // UC2: 顧客ライフサイクル — 登録・詳細・編集・削除（8テスト）
     // ============================================================
     describe('UC2: 顧客ライフサイクル', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.empty));
         test('UC2-01: アレルギー・既往歴付き「山田花子」登録', async () => {
             await clickTab('customers');
             await page.click('#add-customer-btn');
@@ -666,6 +748,9 @@ describe('ユースケースE2E: smrm', () => {
     // UC3: 施術記録ワークフロー（6テスト）
     // ============================================================
     describe('UC3: 施術記録ワークフロー', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        // 前提: 山田花子とメニュー2つ（UC1・UC2 の結果と同じもの）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.customerAndMenus));
         test('UC3-01: 山田花子を選択→施術記録タブ遷移', async () => {
             await selectCustomerByName('山田花子');
 
@@ -790,6 +875,9 @@ describe('ユースケースE2E: smrm', () => {
     // UC4: 履歴・記録編集・削除（6テスト）
     // ============================================================
     describe('UC4: 履歴・記録編集・削除', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        // 前提: 山田花子と記録2件（UC3 の結果と同じもの）を選んだ状態
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.withRecords, { select: '山田花子' }));
         test('UC4-01: 履歴タブにタイムラインが表示', async () => {
             await openHistoryTab();
 
@@ -1020,6 +1108,8 @@ describe('ユースケースE2E: smrm', () => {
     // UC5: 表示設定カスタマイズ（5テスト）
     // ============================================================
     describe('UC5: 表示設定カスタマイズ', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.withRecords, { select: '山田花子' }));
         test('UC5-01: ふりがなフィールドを非表示', async () => {
             await clickTab('settings');
 
@@ -1136,6 +1226,8 @@ describe('ユースケースE2E: smrm', () => {
     // UC6: データバックアップ・リストア（6テスト）
     // ============================================================
     describe('UC6: データバックアップ・リストア', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.withRecords));
         test('UC6-01: データエクスポート', async () => {
             await clickTab('settings');
 
@@ -1266,6 +1358,8 @@ describe('ユースケースE2E: smrm', () => {
     // UC7: ユーザーマニュアルへの導線
     // ============================================================
     describe('UC7: ユーザーマニュアルへの導線', () => {
+        // この describe の中のテストは順に進む1本の流れ（前のテストの状態を次が使う）
+        beforeAll(() => startScenario(SCENARIO_FIXTURES.empty));
         const getLink = (selector) => page.$eval(selector, el => ({
             href: el.getAttribute('href'),
             target: el.getAttribute('target'),
