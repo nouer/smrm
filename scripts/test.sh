@@ -45,6 +45,9 @@ echo "=== 古い本番の版の書き出し ==="
 export_old_versions
 
 step "テスト用コンテナのビルド" docker compose build smrm-test smrm-app
+# 配信ファイルを変えたのに sw.js の版（CACHE_NAME）を上げ忘れていないか。上げ忘れると、入れた端末は古い版を出し続ける。
+# ホストに Node が無くても動くよう、テスト用コンテナ（local_app・tools を載せている）で確かめる。テストより先に止める
+step "Service Worker の版" docker compose run --rm --no-deps smrm-test node tools/check_sw_version.js check
 # ブラウザ（Chrome for Testing）と Node の版をログへ残し、Dockerfile.test で固定した版と違えば止める
 step "ブラウザの版" docker compose run --rm --no-deps smrm-test sh -c '
   set -e

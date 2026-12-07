@@ -49,6 +49,11 @@ npx jest --selectProjects unit
 # テスト用コンテナは Node 22 ＋ Chrome for Testing（版は Dockerfile.test の CHROME_VERSION。上げ方は README）
 bash scripts/test.sh
 
+# 配信ファイル（local_app のテスト・お知らせ・サンプル以外）を変えたら、同じコミットで版を更新する
+# （sw.js の CACHE_NAME と version.js の cacheName は配信ファイルの中身の印）。上げ忘れると test.sh の、テストより前の段
+# 「Service Worker の版」（node tools/check_sw_version.js check）で止まる。上げ忘れたまま配ると、入れた端末は古い版を出し続ける
+bash scripts/generate_version.sh
+
 # ユニット + E2E（ホストで）
 npm test
 
@@ -59,7 +64,7 @@ docker compose run --rm smrm-test
 bash scripts/build-docs.sh        # マニュアル・プロモーションHTML生成
 python3 scripts/md-to-pdf.py      # Markdown→PDF変換
 python3 scripts/md-to-html.py     # Markdown→HTML変換
-bash scripts/generate_version.sh  # バージョン情報生成（version.js）
+bash scripts/generate_version.sh  # バージョン情報生成（version.js・sw.js の CACHE_NAME）。文書の HTML を作ってから最後に
 
 # マニュアル・紹介ページの画面写真（docs/images/01〜15）を撮り直す
 # アプリを起動した状態で、手元の Chrome で実行（CHROME_BIN で指定可）

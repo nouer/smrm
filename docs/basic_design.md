@@ -60,7 +60,7 @@ smrm/
 ├── scripts/
 │   ├── build.sh            # Docker ビルド＆起動
 │   ├── rebuild.sh          # 強制リビルド＆起動
-│   └── generate_version.sh # version.js 生成
+│   └── generate_version.sh # version.js 生成（sw.js の CACHE_NAME は配信ファイルの中身の印）
 ├── tools/
 │   └── generate_sample_data.js  # サンプルデータ生成
 ├── docs/                   # ドキュメント

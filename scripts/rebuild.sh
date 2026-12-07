@@ -63,15 +63,16 @@ echo "Building test container..."
 echo "NOTE: 依存関係の再インストール（npm install）が走ると数分かかることがあります。止まって見えてもビルド中です。"
 docker compose --progress=plain build smrm-test
 
+echo "Building documentation HTML..."
+./scripts/build-docs.sh
+
+# 版（sw.js の CACHE_NAME）は配信ファイルの中身の印なので、文書の HTML を作り終えてから最後に作る
 echo "Generating version..."
 docker compose run --rm --entrypoint /bin/bash \
     -v "$(pwd)/scripts:/app/scripts" \
     -v "$(pwd)/package.json:/app/package.json" \
     smrm-test \
     -c "chmod +x scripts/generate_version.sh && ./scripts/generate_version.sh"
-
-echo "Building documentation HTML..."
-./scripts/build-docs.sh
 
 echo "Building app container..."
 docker compose build smrm-app

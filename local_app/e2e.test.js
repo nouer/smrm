@@ -408,8 +408,13 @@ describe('E2E Test: smrm App', () => {
         await waitForApp();
         await clickTab('settings');
 
+        // 版の印を中身から作るようにしても、利用者に見せる「Build: 日時」は version.js の buildTime のまま
+        const buildTime = fs.readFileSync(`${__dirname}/version.js`, 'utf-8').match(/buildTime: "([^"]+)"/)[1];
+        expect(buildTime).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} JST$/);
         const versionInfo = await page.$eval('#app-version-info', el => el.textContent);
-        expect(versionInfo.length).toBeGreaterThan(0);
+        expect(versionInfo).toBe(`Build: ${buildTime}`);
+        const headerInfo = await page.$eval('#app-info-display', el => el.textContent);
+        expect(headerInfo).toBe(`Build: ${buildTime}`);
     });
 
     // ============================================================

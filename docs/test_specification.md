@@ -450,6 +450,8 @@ TZ のテストは、jest の中で `process.env.TZ` を後から変えても効
 | 今の版 | `local_app` |
 | 次の版 | 今の版を写し、`sw.js` の `CACHE_NAME` と `version.js` だけを変えたもの。今の版に入っている更新の仕組みを確かめる |
 
+版の上げ忘れは E2E より前に止める: `scripts/test.sh` のテストより前の段「Service Worker の版」（`tools/check_sw_version.js check`）が、配信ファイルの中身の印と `sw.js` の `CACHE_NAME`・`version.js` の `cacheName` が合わなければ失敗する。
+
 共通の確かめ方: 画面が読み込んだ `index.html`・`script.js`・`style.css`・`version.js`・`smrm.calc.js` の中身（sha256）がすべて同じ版のものか（新旧が混ざっていないか）。移り終えた後は、表示の版（`buildTime`）・前の版で入れた顧客が残っていること・案内が出ていないこと・「更新を確認」が「最新バージョンです」・pageerror が無いことを見る。各テストは自分のプロファイルとデータで始める。
 
 | ID | 場面 | 操作 | 期待結果 |

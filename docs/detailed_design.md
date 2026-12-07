@@ -355,6 +355,11 @@
 ### 8.1 版の見分け方
 
 `scripts/generate_version.sh` は、同じ値を `sw.js` の `CACHE_NAME` と `version.js` の `APP_INFO.cacheName` に書く。
+値は `smrm-v<package.json の版>-<配信ファイルの中身の印>`。印は `tools/check_sw_version.js hash` が、`local_app` の配信ファイルの中身から作る（12桁）。
+テスト（`*.test.js`）・`version.js`・`sw.js` の `CACHE_NAME` の行・`NETWORK_ONLY_PATHS`（お知らせ・サンプル。Service Worker を通さないので、変えても端末へ届く）は印に入れない。
+中身が変われば印は必ず変わり、変わらなければ同じになる。`scripts/test.sh` のテストより前の段「Service Worker の版」が `tools/check_sw_version.js check` で印と `CACHE_NAME`・`cacheName` が合っているかを確かめ、合わなければ全テストを止める。
+以前は印をビルドの時刻（`date +%s`）にしていたため、版の更新を手で走らせ忘れると、配信を変えても `sw.js` が1バイトも変わらず、入れた端末は古い版を出し続けた。
+`version.js` の `buildTime`（画面の「Build: 日時」）は従来どおり作った時刻を書く。
 画面は、有効な Service Worker に `GET_VERSION` を送って `CACHE_NAME` を聞き（`MessageChannel`。3秒答えなければ分からない扱い）、自分の `cacheName` と違えば「古い版のまま動いている」と判断する（`isPageOutdated()`）。
 案内を出すかは、この食い違いだけで決める（`refreshUpdateBanner()`）。
 
