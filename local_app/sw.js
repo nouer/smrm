@@ -3,7 +3,7 @@
  * アセットキャッシュによる完全オフライン対応
  */
 
-const CACHE_NAME = 'smrm-v1.0.0-1796612128';
+const CACHE_NAME = 'smrm-v1.0.0-1796613552';
 
 const PRECACHE_ASSETS = [
     '/',
@@ -55,6 +55,10 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'SKIP_WAITING') {
         self.skipWaiting();
+    }
+    // 画面が自分の版（version.js の cacheName）と比べて、古い版のまま動いていないかを知るため
+    if (event.data && event.data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
+        event.ports[0].postMessage({ version: CACHE_NAME });
     }
 });
 

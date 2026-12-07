@@ -10,7 +10,8 @@
         :root{--primary:#92400e;--primary-light:#fef3c7;--gray-50:#f9fafb;--gray-200:#e5e7eb;--gray-500:#6b7280;--gray-700:#374151;--gray-800:#1f2937;--shadow-md:0 4px 6px rgba(0,0,0,0.1),0 2px 4px rgba(0,0,0,0.06)}
         *{margin:0;padding:0;box-sizing:border-box}
         body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Hiragino Sans','Noto Sans JP',sans-serif;background:var(--gray-50);color:var(--gray-800);line-height:1.6;min-height:100vh}
-        .app-header{background:var(--primary);color:#fff;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;box-shadow:var(--shadow-md);position:sticky;top:0;z-index:100}
+        .app-header{background:var(--primary);color:#fff;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;box-shadow:var(--shadow-md)}
+        .app-top{position:sticky;top:0;z-index:100}
         .app-header h1{font-size:1.2em;font-weight:600;letter-spacing:0.02em;margin-left:30px}
         .tab-nav{display:flex;background:#fff;border-bottom:2px solid var(--gray-200);overflow-x:auto}
         .tab-nav button{flex:1;min-width:80px;padding:12px 16px;border:none;background:none;font-size:0.9em;font-weight:500;color:var(--gray-500);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
@@ -43,6 +44,8 @@
     <div id="app-info-display" class="app-info-display no-print"></div>
 
     <!-- ヘッダー -->
+    <!-- ヘッダーと更新の案内は1つの枠で上に固定する（案内がヘッダーの下に潜って押せなくならないように） -->
+    <div class="app-top">
     <header class="app-header">
         <h1>シンプルカルテ管理</h1>
         <a id="header-manual-link" class="header-manual-link no-print" href="/manual.html" target="_blank" rel="noopener">使い方</a>
@@ -53,6 +56,7 @@
         <span>新しいバージョンが利用可能です</span>
         <button id="update-banner-btn" class="btn btn-sm" type="button">今すぐ更新</button>
         <button id="update-banner-close" class="update-banner-close" type="button" aria-label="閉じる">&times;</button>
+    </div>
     </div>
 
     <!-- エクスポート通知バナー -->

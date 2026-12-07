@@ -22,15 +22,18 @@ BUILD_TIME=$(TZ="$BUILD_TZ" date "+%Y-%m-%d %H:%M:%S JST")
 
 echo "Generating version.js with Version: $VERSION, Build Time: $BUILD_TIME"
 
+# Service Worker の CACHE_NAME をバージョン+ビルドハッシュで更新し、同じ値を version.js にも書く
+# （画面は自分の cacheName と有効な SW の CACHE_NAME を比べ、古い版のまま動いていれば更新の案内を出す）
+BUILD_HASH=$(date +%s)
+CACHE_NAME="smrm-v${VERSION}-${BUILD_HASH}"
+
 cat > local_app/version.js <<EOF
 window.APP_INFO = {
     version: "$VERSION",
-    buildTime: "$BUILD_TIME"
+    buildTime: "$BUILD_TIME",
+    cacheName: "$CACHE_NAME"
 };
 EOF
 
-# Service Worker の CACHE_NAME をバージョン+ビルドハッシュで更新
-BUILD_HASH=$(date +%s)
-CACHE_NAME="smrm-v${VERSION}-${BUILD_HASH}"
 sed -i "s|const CACHE_NAME = 'smrm-[^']*'|const CACHE_NAME = '${CACHE_NAME}'|" local_app/sw.js
 echo "Updated sw.js CACHE_NAME: ${CACHE_NAME}"

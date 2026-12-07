@@ -51,6 +51,11 @@ body {
     -webkit-tap-highlight-color: transparent;
     justify-content: space-between;
     box-shadow: var(--shadow-md);
+}
+
+/* ヘッダーと更新の案内をまとめて上に固定する。案内だけを top を決め打ちで固定すると、
+   ヘッダーの高さ（「使い方」や Build 表示で変わる）とずれて、案内がヘッダーの下に潜る */
+.app-top {
     position: sticky;
     top: 0;
     z-index: 100;
@@ -158,9 +163,6 @@ a.btn {
     gap: 12px;
     font-size: 0.85em;
     font-weight: 500;
-    position: sticky;
-    top: 44px;
-    z-index: 99;
 }
 
 .update-banner .btn {

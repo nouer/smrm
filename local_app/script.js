@@ -2537,11 +2537,19 @@ async function deleteAllData() {
 let swRegistration = null;
 let lastUpdateCheck = 0;
 const UPDATE_CHECK_THROTTLE_MS = 30000;
+/** Service Worker が版を答えるまでの期限（答えない＝版を持たない古い SW） */
+const SW_VERSION_REPLY_TIMEOUT_MS = 3000;
+/** 取り込み中の新しい Service Worker が有効になるまでの期限 */
+const SW_ACTIVATE_TIMEOUT_MS = 60000;
+const UPDATE_STATUS_CLEAR_MS = 3000;
 
+/**
+ * 案内を出すかは「この画面の版」と「有効な Service Worker の版」が食い違っているかだけで決める。
+ * 以前は Service Worker の出来事（updatefound・controllerchange）が起きたときだけ案内を出していたため、
+ * 案内を閉じたあとや、初めて開いた画面のまま裏で新しい版が入ったときに、古い版のまま「最新」と言っていた。
+ */
 async function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-
-    const hadController = !!navigator.serviceWorker.controller;
 
     try {
         swRegistration = await navigator.serviceWorker.register('/sw.js');
@@ -2550,17 +2558,13 @@ async function registerServiceWorker() {
             const newWorker = swRegistration.installing;
             if (newWorker) {
                 newWorker.addEventListener('statechange', () => {
-                    if (newWorker.state === 'activated' && hadController) {
-                        showUpdateBanner();
-                    }
+                    if (newWorker.state === 'activated') refreshUpdateBanner();
                 });
             }
         });
 
         navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (hadController) {
-                showUpdateBanner();
-            }
+            refreshUpdateBanner();
         });
 
         document.addEventListener('visibilitychange', () => {
@@ -2568,6 +2572,9 @@ async function registerServiceWorker() {
                 throttledUpdateCheck();
             }
         });
+
+        // 開いた時点で、別のタブなどで新しい版がもう有効になっていることがある
+        refreshUpdateBanner();
     } catch (e) {
         // SW登録失敗は無視（HTTP環境等）
     }
@@ -2578,41 +2585,155 @@ function throttledUpdateCheck() {
     if (now - lastUpdateCheck < UPDATE_CHECK_THROTTLE_MS) return;
     lastUpdateCheck = now;
     if (swRegistration) {
-        swRegistration.update().catch(() => {});
+        swRegistration.update().then(refreshUpdateBanner).catch(() => {});
     }
+}
+
+/**
+ * Service Worker に版（CACHE_NAME）を聞く。答えない・送れないときは null
+ * @param {ServiceWorker|null} worker
+ * @returns {Promise<string|null>}
+ */
+function askWorkerVersion(worker) {
+    if (!worker) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const channel = new MessageChannel();
+        const timer = setTimeout(() => resolve(null), SW_VERSION_REPLY_TIMEOUT_MS);
+        channel.port1.onmessage = (event) => {
+            clearTimeout(timer);
+            resolve((event.data && event.data.version) || null);
+        };
+        try {
+            worker.postMessage({ type: 'GET_VERSION' }, [channel.port2]);
+        } catch (e) {
+            clearTimeout(timer);
+            resolve(null);
+        }
+    });
+}
+
+/**
+ * この画面が、有効な Service Worker の版より古いか（新しい版が有効になったのに、画面は古い版のまま動いている）
+ * @returns {Promise<boolean>}
+ */
+async function isPageOutdated() {
+    const own = (window.APP_INFO || {}).cacheName;
+    if (!own || !swRegistration || !swRegistration.active) return false;
+    const active = await askWorkerVersion(swRegistration.active);
+    return !!active && active !== own;
+}
+
+/** 画面が古ければ案内を出す。古いかを返す */
+async function refreshUpdateBanner() {
+    const outdated = await isPageOutdated();
+    if (outdated) showUpdateBanner();
+    return outdated;
+}
+
+/**
+ * 取り込み中・待機中の新しい Service Worker が有効になるまで待つ。
+ * 取り込み中に読み直すと、まだ古い Service Worker が古い版を返すため。
+ * @returns {Promise<'none'|'activated'|'failed'>} none: 待つものが無い / failed: 取り込みに失敗（redundant）か期限切れ
+ */
+function waitForPendingWorker() {
+    const worker = swRegistration && (swRegistration.installing || swRegistration.waiting);
+    if (!worker) return Promise.resolve('none');
+    return new Promise((resolve) => {
+        const finish = (result) => {
+            clearTimeout(timer);
+            worker.removeEventListener('statechange', onChange);
+            resolve(result);
+        };
+        const onChange = () => {
+            if (worker.state === 'activated') finish('activated');
+            else if (worker.state === 'redundant') finish('failed');
+            else if (worker.state === 'installed') worker.postMessage({ type: 'SKIP_WAITING' });
+        };
+        const timer = setTimeout(() => finish('failed'), SW_ACTIVATE_TIMEOUT_MS);
+        worker.addEventListener('statechange', onChange);
+        onChange();
+    });
 }
 
 async function checkForUpdate() {
     const statusEl = document.getElementById('update-check-status');
+    const setStatus = (text) => { if (statusEl) statusEl.textContent = text; };
     if (!swRegistration) {
-        if (statusEl) statusEl.textContent = 'Service Workerが未登録です';
+        setStatus('Service Workerが未登録です');
         return;
     }
 
-    if (statusEl) statusEl.textContent = '確認中...';
+    const checkBtn = document.getElementById('check-update-btn');
+    // 確認中にもう一度押させない（先の確認の結果が後から表示を書き換えないように）
+    if (checkBtn) checkBtn.disabled = true;
+    setStatus('確認中...');
 
     try {
         await swRegistration.update();
-        const waiting = swRegistration.waiting;
-        const installing = swRegistration.installing;
-
-        if (waiting || installing) {
-            if (statusEl) statusEl.textContent = '新しいバージョンを検出しました';
+        if (swRegistration.installing || swRegistration.waiting) {
+            setStatus('新しいバージョンを準備しています...');
+            // 取り込みに失敗したのに、古い版どうしを比べて「最新」と言わない
+            if (await waitForPendingWorker() === 'failed') throw new Error('新しいバージョンを取り込めませんでした');
+        }
+        if (await isPageOutdated()) {
+            setStatus('新しいバージョンがあります。「今すぐ更新」を押してください');
             showUpdateBanner();
         } else {
-            if (statusEl) statusEl.textContent = '最新バージョンです';
+            const text = '最新バージョンです';
+            setStatus(text);
             setTimeout(() => {
-                if (statusEl) statusEl.textContent = '';
-            }, 3000);
+                if (statusEl && statusEl.textContent === text) statusEl.textContent = '';
+            }, UPDATE_STATUS_CLEAR_MS);
         }
     } catch (e) {
-        if (statusEl) statusEl.textContent = '確認に失敗しました';
+        setStatus('確認に失敗しました');
+    } finally {
+        if (checkBtn) checkBtn.disabled = false;
     }
+}
+
+/**
+ * 「今すぐ更新」: 新しい Service Worker が有効になるのを待ってから読み直す（取り込み中に読み直すと古い版に戻る）。
+ * 取り込みに失敗したら読み直さず、もう一度押せる状態に戻す
+ */
+async function applyUpdate() {
+    const updateBtn = document.getElementById('update-banner-btn');
+    const label = updateBtn ? updateBtn.textContent : '';
+    if (updateBtn) {
+        updateBtn.disabled = true;
+        updateBtn.textContent = '更新しています...';
+    }
+    let result = 'none';
+    try {
+        result = await waitForPendingWorker();
+    } catch (e) {
+        result = 'failed';
+    }
+    if (result !== 'failed') {
+        location.reload();
+        return;
+    }
+    if (updateBtn) {
+        updateBtn.disabled = false;
+        updateBtn.textContent = label;
+    }
+    // トーストは案内の上に重なって「今すぐ更新」を押せなくするので、案内の文言で知らせる
+    setUpdateBannerText(UPDATE_BANNER_FAILED_TEXT);
+}
+
+const UPDATE_BANNER_TEXT = '新しいバージョンが利用可能です';
+const UPDATE_BANNER_FAILED_TEXT = '新しいバージョンを取り込めませんでした。通信を確かめて、もう一度押してください';
+
+function setUpdateBannerText(text) {
+    const label = document.querySelector('#update-banner span');
+    if (label) label.textContent = text;
 }
 
 function showUpdateBanner() {
     const banner = document.getElementById('update-banner');
-    if (banner) banner.style.display = 'flex';
+    if (!banner) return;
+    setUpdateBannerText(UPDATE_BANNER_TEXT);
+    banner.style.display = 'flex';
 }
 
 function hideUpdateBanner() {
@@ -2623,9 +2744,7 @@ function hideUpdateBanner() {
 function initUpdateBanner() {
     const updateBtn = document.getElementById('update-banner-btn');
     if (updateBtn) {
-        updateBtn.addEventListener('click', () => {
-            location.reload();
-        });
+        updateBtn.addEventListener('click', applyUpdate);
     }
     const closeBtn = document.getElementById('update-banner-close');
     if (closeBtn) {
