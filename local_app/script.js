@@ -2724,24 +2724,51 @@ async function applyUpdate() {
 const UPDATE_BANNER_TEXT = '新しいバージョンが利用可能です';
 const UPDATE_BANNER_FAILED_TEXT = '新しいバージョンを取り込めませんでした。通信を確かめて、もう一度押してください';
 
+/** 更新の案内とトーストの間をあける幅（px） */
+const TOAST_GAP_BELOW_BANNER_PX = 8;
+
 function setUpdateBannerText(text) {
     const label = document.querySelector('#update-banner span');
     if (label) label.textContent = text;
+    placeToastContainer();
+}
+
+/**
+ * 更新の案内が出ている間は、トーストを案内（ヘッダーと一緒に上に固定した .app-top）の下へずらす。
+ * トーストは案内より上に重なるので、そのままだと「今すぐ更新」を覆い、押すとトーストに当たる
+ * （お知らせのトーストは自動で消えず、押すとお知らせを開くだけで読み直さなかった。2026-12-07 本番）。
+ * 案内が出ていないときは CSS の位置に戻す
+ */
+function placeToastContainer() {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const banner = document.getElementById('update-banner');
+    const top = document.querySelector('.app-top');
+    const bannerShown = !!banner && banner.style.display !== 'none' && banner.getClientRects().length > 0;
+    container.style.top = bannerShown && top
+        ? `${Math.ceil(top.getBoundingClientRect().bottom) + TOAST_GAP_BELOW_BANNER_PX}px`
+        : '';
 }
 
 function showUpdateBanner() {
     const banner = document.getElementById('update-banner');
     if (!banner) return;
-    setUpdateBannerText(UPDATE_BANNER_TEXT);
     banner.style.display = 'flex';
+    setUpdateBannerText(UPDATE_BANNER_TEXT);
 }
 
 function hideUpdateBanner() {
     const banner = document.getElementById('update-banner');
     if (banner) banner.style.display = 'none';
+    placeToastContainer();
 }
 
 function initUpdateBanner() {
+    // ヘッダーの高さ（画面幅で折り返す）や案内の文言の長さが変わったら、トーストの位置を合わせ直す
+    const top = document.querySelector('.app-top');
+    if (top && typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => placeToastContainer()).observe(top);
+    }
     const updateBtn = document.getElementById('update-banner-btn');
     if (updateBtn) {
         updateBtn.addEventListener('click', applyUpdate);

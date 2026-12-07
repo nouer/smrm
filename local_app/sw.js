@@ -3,7 +3,7 @@
  * アセットキャッシュによる完全オフライン対応
  */
 
-const CACHE_NAME = 'smrm-v1.0.0-f08fde8ce973';
+const CACHE_NAME = 'smrm-v1.0.0-cf77447fe77c';
 
 const PRECACHE_ASSETS = [
     '/',
@@ -33,11 +33,24 @@ function isCacheable(url) {
     return PRECACHE_ASSETS.includes(url.pathname) || STATIC_ASSET_RE.test(url.pathname);
 }
 
+/**
+ * installed の後で skipWaiting を呼び直すまでの時間。
+ * Chrome は、古い Service Worker を止めてから新しいほうを有効にする。止めかけた古い SW が、画面の読み直しで
+ * 起こし直されると、古い SW の待ち時間（約30秒）が過ぎるまで新しい SW を有効にしなかった。
+ * これまでの版の画面は、案内が出た瞬間に押すと、新しい SW が有効になるのを待たずに読み直す（古いコードは直せない）。
+ * installed の後で呼び直すと、Chrome は有効にできるかを確かめ直し、古い SW をすぐ止めさせる
+ */
+const SKIP_WAITING_RETRY_MS = 1000;
+
 self.addEventListener('install', (event) => {
     event.waitUntil(
         caches.open(CACHE_NAME)
             .then((cache) => cache.addAll(PRECACHE_ASSETS))
             .then(() => self.skipWaiting())
+            .then(() => {
+                // install の中の skipWaiting は、まだ installed になる前なので確かめ直しのきっかけにならない
+                setTimeout(() => self.skipWaiting(), SKIP_WAITING_RETRY_MS);
+            })
     );
 });
 
