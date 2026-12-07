@@ -334,6 +334,26 @@ describe('validateBodyCondition - 体調レベルバリデーション', () => {
         expect(validateBodyCondition({ areas: many(50) }).valid).toBe(true);
     });
 
+    test('UT-BC-014: 体調メモは2000文字まで（取り込みと同じ上限）', () => {
+        expect(validateBodyCondition({ notes: 'あ'.repeat(2000) }).valid).toBe(true);
+        const over = validateBodyCondition({ notes: 'あ'.repeat(2001) });
+        expect(over.valid).toBe(false);
+        expect(over.errors).toContain('体調メモは2000文字以内で入力してください');
+        expect(validateBodyCondition({ notes: null }).valid).toBe(true);
+        expect(validateBodyCondition({ notes: '' }).valid).toBe(true);
+    });
+
+    test('UT-BC-015: 新規保存・編集で通る体調メモは、取り込みでも通る（規則が揃っている）', () => {
+        for (const notes of ['寝不足', 'あ'.repeat(2000), 'あ'.repeat(2001)]) {
+            const viaForm = validateBodyCondition({ notes }).valid;
+            const viaImport = validateImportData({
+                appName: 'smrm', customers: [{ id: 'c1', name: '山田' }],
+                treatmentRecords: [{ id: 'r1', customerId: 'c1', visitedAt: '2026-01-02T03:04:05.000Z', bodyCondition: { notes } }]
+            }).valid;
+            expect(viaForm).toBe(viaImport);
+        }
+    });
+
     test('UT-BC-013: 新規保存・編集で通る areas は、取り込みでも通る（規則が揃っている）', () => {
         const cases = [['首'], ['あ'.repeat(50)], Array.from({ length: 50 }, (_, i) => `部位${i}`), ['首', 1], ['あ'.repeat(51)], Array.from({ length: 51 }, () => '首')];
         for (const areas of cases) {

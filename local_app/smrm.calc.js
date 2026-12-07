@@ -122,6 +122,8 @@ function validateTreatmentRecord(record) {
 /** 気になる部位の上限（新規保存・編集・取り込みで共通） */
 const BODY_AREAS_MAX_COUNT = 50;
 const BODY_AREA_MAX_LENGTH = 50;
+/** 体調メモの上限（新規保存・編集・取り込みで共通。入力欄の maxlength も同じ値） */
+const BODY_CONDITION_NOTES_MAX_LENGTH = 2000;
 
 /**
  * 気になる部位が、50文字以内の文字列を50個までの配列か
@@ -160,6 +162,11 @@ function validateBodyCondition(condition) {
     // areas: 任意。取り込みと同じ規則（isValidBodyAreas）
     if (condition.areas != null && !isValidBodyAreas(condition.areas)) {
         errors.push('気になる部位の形式が不正です');
+    }
+
+    // notes: 任意。取り込みと同じ上限
+    if (condition.notes != null && String(condition.notes).length > BODY_CONDITION_NOTES_MAX_LENGTH) {
+        errors.push(`体調メモは${BODY_CONDITION_NOTES_MAX_LENGTH}文字以内で入力してください`);
     }
 
     return { valid: errors.length === 0, errors };
@@ -522,7 +529,7 @@ const BODY_CONDITION_SCHEMA = {
         }
         return { error: null, value: value.slice() };
     }),
-    notes: F.str(2000)
+    notes: F.str(BODY_CONDITION_NOTES_MAX_LENGTH)
 };
 
 const CUSTOMER_SCHEMA = {

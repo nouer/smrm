@@ -760,7 +760,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         duration: { form: ['#input-duration'], edit: ['#edit-duration'] },
         bodyCondition: {
             form: ['#input-pain-level', '#input-stiffness-level', '#input-fatigue-level', '#body-areas-grid', '#input-condition-notes'],
-            edit: ['#edit-pain-level', '#edit-stiffness-level', '#edit-fatigue-level', '#edit-body-areas-grid']
+            edit: ['#edit-pain-level', '#edit-stiffness-level', '#edit-fatigue-level', '#edit-body-areas-grid', '#edit-condition-notes']
         },
         photo: { form: ['#record-media-area'], edit: ['#edit-record-media-area'] }
     };
@@ -823,6 +823,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
             document.getElementById('edit-duration').value = '120';
             document.getElementById('edit-pain-level').value = '0';
             document.querySelectorAll('#edit-body-areas-grid input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+            document.getElementById('edit-condition-notes').value = '隠れた欄で書き換えたメモ';
             document.getElementById('edit-chief-complaint').value = '肩こり（編集後）';
         });
         await page.click('#edit-record-save');
@@ -927,5 +928,87 @@ describe('セキュリティ・不具合修正 E2E', () => {
         const boxes = await page.$$eval('#edit-body-areas-grid input[type="checkbox"]', els => els.map(e => e.checked));
         expect(boxes).toHaveLength(16);
         expect(boxes.filter(Boolean)).toEqual([]);
+    });
+    // ============================================================
+    // S1: 編集画面の「体調メモ」
+    // ============================================================
+
+    /** 山田さんの記録 r-1 の編集画面を開く */
+    async function openEditR1() {
+        await selectCustomerByName('山田');
+        await page.waitForFunction(() => !document.getElementById('edit-record-save').disabled);
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForFunction(() => document.getElementById('edit-record-id').value === 'r-1');
+        await page.waitForSelector('#edit-record-overlay.show');
+    }
+
+    test('S1-1: 編集画面に体調メモの欄があり、開くと記録の値が入り、保存で書き戻す', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        await openEditR1();
+        const field = await page.$eval('#edit-condition-notes', el => ({
+            value: el.value, maxLength: el.maxLength, tag: el.tagName,
+            inCondition: !!el.closest('[data-field-key="treatment.bodyCondition"]')
+        }));
+        // 新規入力の #input-condition-notes と同じ上限
+        const inputMax = await page.$eval('#input-condition-notes', el => el.maxLength);
+        expect(field).toEqual({ value: '寝不足', maxLength: inputMax, tag: 'TEXTAREA', inCondition: true });
+        expect(inputMax).toBe(2000);
+
+        await page.$eval('#edit-condition-notes', el => { el.value = ''; });
+        await page.type('#edit-condition-notes', '  よく眠れた  ');
+        await page.click('#edit-record-save');
+        const after = await waitRecord('r-1', r => r.bodyCondition.notes === 'よく眠れた');
+        // 体調メモ以外の体調の値は変わらない
+        expect(after.bodyCondition.painLevel).toBe(7);
+        expect(after.bodyCondition.areas).toEqual(['首', '腰', '古傷']);
+
+        // 開き直すと保存した値が入っている。空にして保存すると null になる
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        await openEditR1();
+        expect(await page.$eval('#edit-condition-notes', el => el.value)).toBe('よく眠れた');
+        await page.$eval('#edit-condition-notes', el => { el.value = '   '; });
+        await page.click('#edit-record-save');
+        await waitRecord('r-1', r => r.bodyCondition.notes === null);
+    });
+
+    test('S1-2: 編集画面の体調メモが2000文字を超えると、新規入力と同じ検証で止まり、記録は変わらない', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        const before = await readRecord('r-1');
+        await openEditR1();
+        // maxlength を超える値は貼り付け等の入力では入らないので、検証そのものを見るために直接入れる
+        await page.$eval('#edit-condition-notes', el => { el.value = 'あ'.repeat(2001); });
+        await page.click('#edit-record-save');
+        await waitToast('体調メモは2000文字以内で入力してください');
+        expect(await page.$eval('#edit-record-overlay', el => el.classList.contains('show'))).toBe(true);
+        expect(await readRecord('r-1')).toEqual(before);
+
+        // 新規入力でも同じ検証で止まる
+        await cancelEdit();
+        await page.$eval('#input-condition-notes', el => { el.value = 'あ'.repeat(2001); });
+        await page.type('#input-chief-complaint', '体調メモの上限');
+        await page.click('#save-record-btn');
+        await waitToast('体調メモは2000文字以内で入力してください');
+        expect((await dbCounts()).records).toBe(1);
+    });
+
+    test('S1-3: 表示設定で体調レベルを隠すと、編集画面の体調メモも隠れ、保存しても値は保たれる', async () => {
+        await openFreshPage();
+        await importJson(recordWithAll());
+        await setTreatmentFieldVisible('bodyCondition', false);
+        await openEditR1();
+        expect(await shownMap(['#edit-condition-notes'])).toEqual({ '#edit-condition-notes': false });
+        await page.$eval('#edit-condition-notes', el => { el.value = '見えない欄の値'; });
+        await page.$eval('#edit-chief-complaint', el => { el.value = '肩こり（隠したまま編集）'; });
+        await page.click('#edit-record-save');
+        const after = await waitRecord('r-1', r => r.chiefComplaint === '肩こり（隠したまま編集）');
+        expect(after.bodyCondition.notes).toBe('寝不足');
+
+        // 戻すと欄が出て、保たれた値が入る
+        await setTreatmentFieldVisible('bodyCondition', true);
+        await openEditR1();
+        expect(await shownMap(['#edit-condition-notes'])).toEqual({ '#edit-condition-notes': true });
+        expect(await page.$eval('#edit-condition-notes', el => el.value)).toBe('寝不足');
     });
 });

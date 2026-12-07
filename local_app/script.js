@@ -1487,7 +1487,7 @@ async function saveRecordInner() {
     }
 
     const conditionValidation = validateBodyCondition({
-        painLevel, stiffnessLevel, fatigueLevel, areas
+        painLevel, stiffnessLevel, fatigueLevel, areas, notes: conditionNotes
     });
     if (!conditionValidation.valid) {
         showMessage('record-message', conditionValidation.errors[0], 'error');
@@ -1720,6 +1720,9 @@ async function openEditRecord(recordId) {
     document.querySelectorAll('#edit-body-areas-grid input[type="checkbox"]').forEach(cb => {
         cb.checked = recordAreas.has(cb.value);
     });
+    // 旧い HTML がキャッシュに残っていて欄が無いときは、保存でも元の値を保つ
+    const editConditionNotes = document.getElementById('edit-condition-notes');
+    if (editConditionNotes) editConditionNotes.value = bc.notes || '';
 
     // 写真読み込み
     clearMediaStaging('edit_treatment_record');
@@ -1763,6 +1766,9 @@ async function saveEditRecordInner() {
     const photoHidden = hidden('photo');
     const originalCondition = original.bodyCondition || {};
     const editedAreas = conditionHidden ? null : collectEditBodyAreas(originalCondition.areas);
+    // 欄が無い（旧い HTML）ときは undefined にして、元の値を保つ
+    const notesEl = document.getElementById('edit-condition-notes');
+    const editedNotes = conditionHidden || !notesEl ? undefined : (notesEl.value.trim() || null);
 
     const recordValidation = validateTreatmentRecord({
         chiefComplaint, bodyFindings, treatmentContent, afterNotes
@@ -1775,7 +1781,7 @@ async function saveEditRecordInner() {
     if (!conditionHidden) {
         // 新規保存と同じ検証（部位は取り込みとも同じ規則）
         const conditionValidation = validateBodyCondition({
-            painLevel, stiffnessLevel, fatigueLevel, areas: editedAreas
+            painLevel, stiffnessLevel, fatigueLevel, areas: editedAreas, notes: editedNotes
         });
         if (!conditionValidation.valid) {
             showMessage(null, conditionValidation.errors[0], 'error');
@@ -1813,7 +1819,7 @@ async function saveEditRecordInner() {
             stiffnessLevel: stiffnessLevel !== '' ? Number(stiffnessLevel) : originalCondition.stiffnessLevel || 0,
             fatigueLevel: fatigueLevel !== '' ? Number(fatigueLevel) : originalCondition.fatigueLevel || 0,
             areas: editedAreas || originalCondition.areas || [],
-            notes: originalCondition.notes || null
+            notes: editedNotes !== undefined ? editedNotes : (originalCondition.notes || null)
         };
     }
 
