@@ -3,7 +3,7 @@
  * アセットキャッシュによる完全オフライン対応
  */
 
-const CACHE_NAME = 'smrm-v1.0.0-1796613552';
+const CACHE_NAME = 'smrm-v1.0.0-1796614508';
 
 const PRECACHE_ASSETS = [
     '/',
@@ -22,7 +22,7 @@ const PRECACHE_ASSETS = [
 ];
 
 // キャッシュに入れないもの。お知らせは毎回ネットワークから読む。サンプル（約10MB）は1回きりの取得
-const NETWORK_ONLY_PATHS = new Set(['/notify.html', '/sample_data.json']);
+const NETWORK_ONLY_PATHS = new Set(['/notify.html', '/notify.css', '/sample_data.json']);
 const STATIC_ASSET_RE = /\.(?:html|js|css|png|jpe?g|gif|webp|svg|ico|json|webmanifest|woff2?)$/i;
 
 /** キャッシュしてよいのは、同一オリジンで、クエリの無い precache の一覧か静的資産だけ */

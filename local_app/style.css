@@ -39,6 +39,37 @@ body {
     min-height: 100vh;
 }
 
+/* === 初めは隠しておく要素（CSP の style-src 'self' でインラインの style 属性が効かないため、ここで隠す）。
+   表示は script.js が el.style.display（CSSOM。CSP に当たらない）で切り替える === */
+#update-banner,
+#export-reminder-banner,
+#treatment-content,
+#history-content,
+#allergy-warning,
+#prev-after-notes-hint,
+#sample-data-offline-note,
+#import-file,
+.media-file-input {
+    display: none;
+}
+
+/* === 余白・並びの小さな部品（インラインの style 属性から移したもの） === */
+.mt-8 {
+    margin-top: 8px;
+}
+
+.mt-16 {
+    margin-top: 16px;
+}
+
+.btn-group-end {
+    justify-content: flex-end;
+}
+
+.condition-notes-text {
+    margin-top: 4px;
+}
+
 /* === ヘッダー === */
 .app-header {
     background: var(--primary);

@@ -919,10 +919,10 @@ async function selectCustomer(customerId) {
     showAllergyWarning();
 
     document.getElementById('no-customer-selected').style.display = 'none';
-    document.getElementById('treatment-content').style.display = '';
+    document.getElementById('treatment-content').style.display = 'block';
 
     document.getElementById('no-customer-history').style.display = 'none';
-    document.getElementById('history-content').style.display = '';
+    document.getElementById('history-content').style.display = 'block';
 
     document.querySelectorAll('.customer-card').forEach(card => {
         card.classList.toggle('selected', card.dataset.customerId === customerId);
@@ -1012,7 +1012,7 @@ function showAllergyWarning() {
         .map(a => escapeHtml(typeof a === 'string' ? a : (a && a.allergen) || ''))
         .join('、');
     warningEl.innerHTML = `<strong>アレルギー:</strong> ${allergens}`;
-    warningEl.style.display = '';
+    warningEl.style.display = 'block';
 }
 
 function detailRow(label, value, fieldKey) {
@@ -1641,7 +1641,7 @@ async function openRecordDetail(recordId) {
         conditionHtml += `<span class="condition-tag condition-areas">${bc.areas.map(a => escapeHtml(a)).join('・')}</span>`;
     }
     if (bc.notes) {
-        conditionHtml += `<div style="margin-top: 4px;">${escapeHtml(bc.notes)}</div>`;
+        conditionHtml += `<div class="condition-notes-text">${escapeHtml(bc.notes)}</div>`;
     }
     if (conditionHtml) {
         html += `<div class="detail-row" data-field-key="treatment.bodyCondition">
@@ -1889,7 +1889,7 @@ async function showPrevAfterNotesHint() {
 
     if (records.length > 0 && records[0].afterNotes) {
         hintEl.innerHTML = `<strong>前回の施術後メモ:</strong> ${escapeHtml(records[0].afterNotes)}`;
-        hintEl.style.display = '';
+        hintEl.style.display = 'block';
     } else {
         hintEl.style.display = 'none';
     }

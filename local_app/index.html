@@ -6,19 +6,6 @@
     <title>シンプルカルテ管理 - SMRM</title>
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png">
-    <style>
-        :root{--primary:#92400e;--primary-light:#fef3c7;--gray-50:#f9fafb;--gray-200:#e5e7eb;--gray-500:#6b7280;--gray-700:#374151;--gray-800:#1f2937;--shadow-md:0 4px 6px rgba(0,0,0,0.1),0 2px 4px rgba(0,0,0,0.06)}
-        *{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Hiragino Sans','Noto Sans JP',sans-serif;background:var(--gray-50);color:var(--gray-800);line-height:1.6;min-height:100vh}
-        .app-header{background:var(--primary);color:#fff;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;box-shadow:var(--shadow-md)}
-        .app-top{position:sticky;top:0;z-index:100}
-        .app-header h1{font-size:1.2em;font-weight:600;letter-spacing:0.02em;margin-left:30px}
-        .tab-nav{display:flex;background:#fff;border-bottom:2px solid var(--gray-200);overflow-x:auto}
-        .tab-nav button{flex:1;min-width:80px;padding:12px 16px;border:none;background:none;font-size:0.9em;font-weight:500;color:var(--gray-500);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
-        .tab-nav button.active{color:var(--primary);border-bottom-color:var(--primary)}
-        .tab-content{display:none;padding:16px;max-width:800px;margin:0 auto}
-        .tab-content.active{display:block}
-    </style>
     <link rel="stylesheet" href="style.css">
     <!-- PWA -->
     <link rel="manifest" href="manifest.json">
@@ -52,7 +39,7 @@
     </header>
 
     <!-- 更新バナー（ヘッダー直下） -->
-    <div id="update-banner" class="update-banner" style="display:none;">
+    <div id="update-banner" class="update-banner">
         <span>新しいバージョンが利用可能です</span>
         <button id="update-banner-btn" class="btn btn-sm" type="button">今すぐ更新</button>
         <button id="update-banner-close" class="update-banner-close" type="button" aria-label="閉じる">&times;</button>
@@ -60,7 +47,7 @@
     </div>
 
     <!-- エクスポート通知バナー -->
-    <div id="export-reminder-banner" class="export-reminder-banner" style="display:none;">
+    <div id="export-reminder-banner" class="export-reminder-banner">
         <span id="export-reminder-text">バックアップのためエクスポートをお勧めします。</span>
         <label class="export-reminder-dismiss-label">
             <input type="checkbox" id="export-reminder-dont-show">
@@ -98,11 +85,11 @@
             <p class="text-center text-muted">顧客タブから顧客を選択してください</p>
         </div>
         <!-- 顧客選択時 -->
-        <div id="treatment-content" style="display:none;">
+        <div id="treatment-content">
             <!-- 顧客情報バー -->
             <div id="selected-customer-bar" class="customer-info-bar"></div>
             <!-- アレルギー警告 -->
-            <div id="allergy-warning" class="allergy-warning" style="display:none;"></div>
+            <div id="allergy-warning" class="allergy-warning"></div>
             <!-- 施術記録入力フォーム -->
             <div class="card">
                 <h3>施術記録</h3>
@@ -129,7 +116,7 @@
                     </div>
                 </div>
                 <!-- 前回施術後メモ参照 -->
-                <div id="prev-after-notes-hint" class="prev-plan-hint" style="display:none;"></div>
+                <div id="prev-after-notes-hint" class="prev-plan-hint"></div>
             </div>
             <!-- 施術メニュー・時間（中の項目が全部隠れたらカードごと隠す: data-field-group） -->
             <div class="card" data-field-group>
@@ -207,7 +194,7 @@
                         <p>ここに画像をドラッグ&ドロップ、または</p>
                         <label class="btn btn-sm btn-secondary media-select-btn">
                             ファイルを選択
-                            <input type="file" accept="image/*" multiple class="media-file-input" style="display:none;">
+                            <input type="file" accept="image/*" multiple class="media-file-input">
                         </label>
                         <p class="media-hint">最大5枚・JPEG自動変換</p>
                     </div>
@@ -229,7 +216,7 @@
         <div id="no-customer-history" class="card">
             <p class="text-center text-muted">顧客タブから顧客を選択してください</p>
         </div>
-        <div id="history-content" style="display:none;">
+        <div id="history-content">
             <div id="history-customer-bar" class="customer-info-bar"></div>
             <div class="card">
                 <div class="history-controls">
@@ -251,7 +238,7 @@
                 <button class="btn btn-primary" id="export-btn">エクスポート</button>
                 <label class="btn btn-secondary">
                     インポート
-                    <input type="file" id="import-file" accept=".json" style="display:none;">
+                    <input type="file" id="import-file" accept=".json">
                 </label>
             </div>
             <hr>
@@ -323,14 +310,14 @@
                 </select>
             </div>
             <label class="checkbox-label"><input type="checkbox" id="export-reminder-enabled" checked> 通知を有効にする</label>
-            <button class="btn btn-sm btn-secondary" id="save-export-reminder-btn" style="margin-top:8px;">保存</button>
+            <button class="btn btn-sm btn-secondary mt-8" id="save-export-reminder-btn">保存</button>
         </div>
         <!-- お知らせ -->
         <div class="card">
             <h3>お知らせ</h3>
             <p class="setting-description">開発元からのお知らせを確認できます。</p>
             <label class="checkbox-label"><input type="checkbox" id="setting-notify-enabled" checked> お知らせを通知する</label>
-            <button class="btn btn-primary btn-sm" id="btn-open-notification" style="margin-top:8px;">お知らせを見る</button>
+            <button class="btn btn-primary btn-sm mt-8" id="btn-open-notification">お知らせを見る</button>
         </div>
         <!-- アプリ情報 -->
         <div class="card">
@@ -347,7 +334,7 @@
                 動作確認やデモ用のサンプルデータ（顧客100名、施術記録10,000件）をインポートします。
                 既存データとマージされ、重複するIDは自動的にスキップされます。
             </p>
-            <p class="sample-data-offline-note" id="sample-data-offline-note" style="display:none;">
+            <p class="sample-data-offline-note" id="sample-data-offline-note">
                 この機能はオンライン環境でのみ利用できます。
             </p>
             <button class="btn btn-primary" id="import-sample-btn">サンプルインポート</button>
@@ -465,14 +452,14 @@
                             <p>画像を添付（ドラッグ&ドロップ可）</p>
                             <label class="btn btn-sm btn-secondary media-select-btn">
                                 ファイルを選択
-                                <input type="file" accept="image/*" multiple class="media-file-input" style="display:none;">
+                                <input type="file" accept="image/*" multiple class="media-file-input">
                             </label>
                             <p class="media-hint">最大5枚</p>
                         </div>
                         <div class="media-thumb-grid"></div>
                     </div>
                 </div>
-                <div class="btn-group" style="justify-content: flex-end; margin-top: 16px;">
+                <div class="btn-group btn-group-end mt-16">
                     <button type="button" class="btn btn-secondary" id="customer-form-cancel">キャンセル</button>
                     <button type="submit" class="btn btn-primary" id="customer-form-save">保存</button>
                 </div>
@@ -553,14 +540,14 @@
                             <p>画像を添付（ドラッグ&ドロップ可）</p>
                             <label class="btn btn-sm btn-secondary media-select-btn">
                                 ファイルを選択
-                                <input type="file" accept="image/*" multiple class="media-file-input" style="display:none;">
+                                <input type="file" accept="image/*" multiple class="media-file-input">
                             </label>
                             <p class="media-hint">最大5枚</p>
                         </div>
                         <div class="media-thumb-grid"></div>
                     </div>
                 </div>
-                <div class="btn-group" style="justify-content: flex-end;">
+                <div class="btn-group btn-group-end">
                     <button type="button" class="btn btn-secondary" id="edit-record-cancel">キャンセル</button>
                     <button type="submit" class="btn btn-primary" id="edit-record-save">保存</button>
                 </div>
@@ -581,7 +568,7 @@
         <div class="overlay-content overlay-content-wide">
             <h3>施術記録詳細</h3>
             <div id="record-detail-body"></div>
-            <div class="btn-group" style="justify-content: flex-end; margin-top: 16px;">
+            <div class="btn-group btn-group-end mt-16">
                 <button type="button" class="btn btn-secondary" id="record-detail-close">閉じる</button>
                 <button type="button" class="btn btn-primary" id="record-detail-edit">編集</button>
             </div>
@@ -593,7 +580,7 @@
         <div class="overlay-content overlay-content-wide">
             <h3>顧客詳細</h3>
             <div id="customer-detail-body"></div>
-            <div class="btn-group" style="justify-content: flex-end; margin-top: 16px;">
+            <div class="btn-group btn-group-end mt-16">
                 <button type="button" class="btn btn-secondary" id="customer-detail-close">閉じる</button>
                 <button type="button" class="btn btn-primary" id="customer-detail-edit">編集</button>
             </div>

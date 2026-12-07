@@ -16,6 +16,9 @@ from pathlib import Path
 
 from markdown_it import MarkdownIt
 
+# マニュアル・紹介ページが読むスタイル（出力先の HTML と同じフォルダに書く）
+DOCS_CSS_NAME = 'docs.css'
+
 CSS_STYLES = """
 * {
     margin: 0;
@@ -299,7 +302,7 @@ def markdown_to_html(md_file: str, html_file: str, images_dir: str = 'docs-image
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="シンプルカルテ管理">
 <link rel="icon" href="/icons/favicon-32.png" type="image/png">
-<style>{CSS_STYLES}</style>
+<link rel="stylesheet" href="/{DOCS_CSS_NAME}">
 </head>
 <body>
 <div class="container">
@@ -311,6 +314,8 @@ def markdown_to_html(md_file: str, html_file: str, images_dir: str = 'docs-image
 
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(full_html, encoding='utf-8')
+    # CSP（style-src 'self'）でインラインの <style> は効かないので、スタイルは別ファイルに書いて読ませる
+    (html_path.parent / DOCS_CSS_NAME).write_text(CSS_STYLES.strip() + '\n', encoding='utf-8')
 
     return str(html_path)
 
