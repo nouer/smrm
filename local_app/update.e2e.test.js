@@ -127,6 +127,8 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
     let nextDir;
     let brokenDir;
     const browsers = [];
+    /** CSP 違反（各版の vercel.json の CSP のもとで）。1件でも出たらそのテストを落とす */
+    const cspViolations = [];
     const profiles = [];
     const current = { label: 'current', dir: CURRENT_DIR };
 
@@ -140,6 +142,7 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         while (browsers.length) await browsers.pop().close().catch(() => {});
         srv.state.offline = false;
         srv.state.slowMs = 0;
+        expect(cspViolations.splice(0)).toEqual([]);
     });
 
     afterAll(async () => {
@@ -173,6 +176,9 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         page.loaded = [];
         page.errors = [];
         page.on('pageerror', (e) => page.errors.push(e.message));
+        page.on('console', (m) => {
+            if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(m.text())) cspViolations.push(m.text());
+        });
         page.on('response', async (res) => {
             const p = new URL(res.url()).pathname;
             if (!CORE_PATHS.has(p) || res.status() !== 200) return;
@@ -182,6 +188,9 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
         });
         // 通知のトーストとエクスポートの案内を止める（古い版も同じキーを読む）
         await page.evaluateOnNewDocument(() => {
+            document.addEventListener('securitypolicyviolation', (e) => {
+                console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
+            });
             localStorage.setItem('smrm_notification_enabled', '0');
             localStorage.setItem('smrm_export_reminder_enabled', '0');
         });

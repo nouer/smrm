@@ -14,6 +14,8 @@ describe('ユースケースE2E: smrm', () => {
     let page;
     let baseUrl = 'http://smrm-app:80';
     const pageErrors = [];
+    /** CSP 違反（securitypolicyviolation とコンソールの Refused）。1件でも出たらそのテストを落とす */
+    const cspViolations = [];
     /** エクスポートで取得したJSONデータ（UC6で使用） */
     let exportedJsonData = null;
 
@@ -87,6 +89,7 @@ describe('ユースケースE2E: smrm', () => {
             pageErrors.push(error.message);
         });
         page.on('console', msg => {
+            if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(msg.text())) cspViolations.push(msg.text());
             if (msg.type() === 'error') {
                 console.error('[UC-E2E] Console Error:', msg.text());
             }
@@ -94,6 +97,10 @@ describe('ユースケースE2E: smrm', () => {
 
         // 通知トースト・エクスポートリマインダー・お知らせ通知を無効化
         await page.evaluateOnNewDocument(() => {
+            // CSP 違反はコンソールに出して集める（読み直しをまたいでも拾える）
+            document.addEventListener('securitypolicyviolation', (e) => {
+                console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
+            });
             localStorage.setItem('smrm_notification_enabled', '0');
             localStorage.setItem('smrm_export_reminder_enabled', '0');
         });
@@ -135,6 +142,12 @@ describe('ユースケースE2E: smrm', () => {
 
     afterAll(async () => {
         if (browser) await browser.close();
+    });
+
+    afterEach(() => {
+        // どのテストでも CSP 違反は1件も出てはいけない
+        const violations = cspViolations.splice(0);
+        expect(violations).toEqual([]);
     });
 
     beforeEach(() => {

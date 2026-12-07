@@ -73,6 +73,16 @@ describe('セキュリティ・不具合修正 E2E', () => {
 
     async function openFreshPage(url = BASE_URL) {
         context = await browser.createBrowserContext();
+        // アプリが開く別タブ（使い方のリンク・お知らせ）の CSP 違反も集める。
+        // 付ける前に出たコンソールも Log.enable で送り直されるので取りこぼさない
+        context.on('targetcreated', async (target) => {
+            if (target.type() !== 'page') return;
+            const other = await target.page();
+            if (!other || other === page) return;
+            other.on('console', msg => {
+                if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(msg.text())) cspViolations.push(`${other.url()} ${msg.text()}`);
+            });
+        });
         page = await context.newPage();
         page.setDefaultTimeout(20000);
         pageErrors = [];
@@ -80,7 +90,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         page.on('pageerror', e => pageErrors.push(e.message));
         page.on('console', msg => {
             const text = msg.text();
-            if (/Content Security Policy|Refused to (execute|load|apply)/i.test(text)) cspViolations.push(text);
+            if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(text)) cspViolations.push(text);
         });
         page.on('dialog', d => d.dismiss());
         await page.evaluateOnNewDocument(() => {
@@ -88,6 +98,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
             window.__csp = [];
             document.addEventListener('securitypolicyviolation', e => {
                 window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`);
+                // 読み直し・画面の移動をまたいで集められるよう、コンソールにも出す（テスト側が拾う）
+                console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
             });
             localStorage.setItem('smrm_notification_enabled', '0');
             localStorage.setItem('smrm_export_reminder_enabled', '0');
@@ -101,8 +113,12 @@ describe('セキュリティ・不具合修正 E2E', () => {
     }
 
     afterEach(async () => {
+        // どのテストでも CSP 違反は1件も出てはいけない（違反は画面が崩れる・動かない原因になる）
+        const violations = cspViolations || [];
         if (context) await context.close();
         context = null;
+        cspViolations = [];
+        expect(violations).toEqual([]);
     });
 
     /** アプリが進める「描き終わり」の印（dataset の数）を読む */
@@ -317,6 +333,40 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.click('.customer-card [data-action="customer-detail"]');
         await page.waitForSelector('#customer-detail-overlay.show');
         await page.click('#customer-detail-close');
+        await page.waitForFunction(() => !document.getElementById('customer-detail-overlay').classList.contains('show'));
+
+        // 顧客の登録画面（アレルギー・既往歴の行を足す）
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        await page.click('#add-allergy-btn');
+        await page.waitForSelector('#allergy-list-form .allergy-allergen');
+        await page.click('#customer-form-cancel');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.getElementById('customer-form-overlay').classList.contains('show'));
+
+        // 記録の編集画面・削除の確認
+        await selectCustomerByName('山田');
+        await page.click('#recent-records-list [data-action="record-edit"]');
+        await page.waitForSelector('#edit-record-overlay.show');
+        await page.click('#edit-record-cancel');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.getElementById('edit-record-overlay').classList.contains('show'));
+        await page.click('#recent-records-list [data-action="record-delete"]');
+        await page.waitForFunction(() => document.getElementById('confirm-overlay').classList.contains('show'));
+        await page.click('#confirm-cancel');
+        await page.waitForFunction(() => !document.getElementById('confirm-overlay').classList.contains('show'));
+
+        // 設定タブ・更新の案内・エクスポートの案内・印刷の表示
+        await clickTab('settings');
+        await page.evaluate(() => { showUpdateBanner(); showExportReminderBanner(); });
+        await page.waitForFunction(() => getComputedStyle(document.getElementById('update-banner')).display === 'flex'
+            && getComputedStyle(document.getElementById('export-reminder-banner')).display === 'flex');
+        await page.emulateMediaType('print');
+        await clickTab('treatment');
+        await page.emulateMediaType('screen');
+
         expect(await page.$$eval('[onclick]', els => els.length)).toBe(0);
         expect(await page.evaluate(() => window.__csp)).toEqual([]);
         expect(cspViolations).toEqual([]);
@@ -330,10 +380,56 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(cspViolations).toEqual([]);
     });
 
+    test('SEC-007b: アプリから別タブで開くマニュアルとお知らせも CSP 違反なく表示できる', async () => {
+        await openFreshPage();
+        const openTab = async (trigger) => {
+            // Service Worker などのページでない target も来るので、ページだけを待つ
+            const created = new Promise((resolve) => {
+                const onTarget = (t) => {
+                    if (t.type() !== 'page') return;
+                    context.off('targetcreated', onTarget);
+                    resolve(t);
+                };
+                context.on('targetcreated', onTarget);
+            });
+            await trigger();
+            const tab = await (await created).page();
+            // 開いた直後の読み込みの違反は、聞き始める前に出ることがある。聞く用意をしてから同じページを読み直し、
+            // 読み込みの初めから確実に集める
+            await tab.evaluateOnNewDocument(() => {
+                document.addEventListener('securitypolicyviolation', (e) => {
+                    console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
+                });
+            });
+            await tab.reload({ waitUntil: 'load' });
+            await tab.waitForFunction(() => document.readyState === 'complete');
+            // スタイルが当たっている（CSS が読めている）: 本文の背景か文字の色が既定のままではない
+            const styled = await tab.evaluate(() => getComputedStyle(document.querySelector('.container') || document.body).maxWidth !== 'none');
+            const title = await tab.title();
+            await tab.close();
+            return { styled, title };
+        };
+        const manual = await openTab(() => page.click('#header-manual-link'));
+        expect(manual.styled).toBe(true);
+        expect(manual.title).toContain('マニュアル');
+        await clickTab('settings');
+        const notify = await openTab(() => page.click('#btn-open-notification'));
+        expect(notify.styled).toBe(true);
+        expect(notify.title).toContain('お知らせ');
+        expect(cspViolations).toEqual([]);
+    });
+
     // ============================================================
     // 配信のヘッダー
     // ============================================================
-    test.each(['/', '/index.html', '/script.js', '/style.css', '/manifest.json'])('SEC-010: %s にセキュリティヘッダーが付く（vercel.json と同じ値）', async (p) => {
+    test('SEC-010b: CSP の style-src は \'self\' だけ（\'unsafe-inline\' を許さない）', async () => {
+        const res = await httpGet(`${BASE_URL}/`);
+        const csp = res.headers['content-security-policy'];
+        expect(csp).toMatch(/(^|;\s*)style-src 'self';/);
+        expect(csp).not.toMatch(/unsafe-inline/);
+    });
+
+    test.each(['/', '/index.html', '/script.js', '/style.css', '/manifest.json', '/manual.html', '/docs.css', '/notify.html', '/notify.css'])('SEC-010: %s にセキュリティヘッダーが付く（vercel.json と同じ値）', async (p) => {
         const res = await httpGet(`${BASE_URL}${p}`);
         expect(res.status).toBe(200);
         for (const [key, value] of Object.entries(EXPECTED_HEADERS)) {

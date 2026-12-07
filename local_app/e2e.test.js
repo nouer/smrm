@@ -14,6 +14,8 @@ describe('E2E Test: smrm App', () => {
     let page;
     let baseUrl = 'http://smrm-app:80';
     const pageErrors = [];
+    /** CSP 違反（securitypolicyviolation とコンソールの Refused）。1件でも出たらそのテストを落とす */
+    const cspViolations = [];
 
     jest.setTimeout(120000);
 
@@ -90,6 +92,7 @@ describe('E2E Test: smrm App', () => {
         });
 
         page.on('console', msg => {
+            if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(msg.text())) cspViolations.push(msg.text());
             if (msg.type() === 'error') {
                 console.error('[E2E] Console Error:', msg.text());
             }
@@ -97,6 +100,10 @@ describe('E2E Test: smrm App', () => {
         // E2Eテスト中は通知トースト・エクスポートリマインダーを無効化
         // （トーストがz-index:10000でクリックを吸収し、テストをハングさせるため）
         await page.evaluateOnNewDocument(() => {
+            // CSP 違反はコンソールに出して集める（読み直しをまたいでも拾える）
+            document.addEventListener('securitypolicyviolation', (e) => {
+                console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
+            });
             localStorage.setItem('smrm_notification_enabled', '0');
             localStorage.setItem('smrm_export_reminder_enabled', '0');
         });
@@ -108,6 +115,12 @@ describe('E2E Test: smrm App', () => {
         console.log('[E2E] afterAll: closing browser...');
         if (browser) await browser.close();
         console.log('[E2E] afterAll: done');
+    });
+
+    afterEach(() => {
+        // どのテストでも CSP 違反は1件も出てはいけない
+        const violations = cspViolations.splice(0);
+        expect(violations).toEqual([]);
     });
 
     beforeEach(() => {
