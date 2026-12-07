@@ -47,9 +47,12 @@ export_old_versions
 step "テスト用コンテナのビルド" docker compose build smrm-test smrm-app
 # ブラウザ（Chrome for Testing）と Node の版をログへ残し、Dockerfile.test で固定した版と違えば止める
 step "ブラウザの版" docker compose run --rm --no-deps smrm-test sh -c '
-  "$PUPPETEER_EXECUTABLE_PATH" --version; node --version
-  "$PUPPETEER_EXECUTABLE_PATH" --version | grep -qF " $CHROME_VERSION" \
-    || { echo "ブラウザの版が $CHROME_VERSION ではない" >&2; exit 1; }'
+  set -e
+  version_line=$("$PUPPETEER_EXECUTABLE_PATH" --version)
+  echo "$version_line"; node --version
+  # 版は最後の語。前方一致（158.0.8127.1070 など）で通さないよう完全一致で比べる
+  actual=$(echo "$version_line" | awk "{print \$NF}")
+  [ "$actual" = "$CHROME_VERSION" ] || { echo "ブラウザの版が $CHROME_VERSION ではない（$actual）" >&2; exit 1; }'
 # ユニット（smrm.calc.test.js）＋ E2E（e2e.test.js・security.e2e.test.js）
 step "ユニット＋E2E" docker compose run --rm smrm-test npm test
 # ユースケース（usecases.e2e.test.js）。状態を共有して順に流すので別に回す
