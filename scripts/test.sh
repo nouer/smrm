@@ -29,8 +29,11 @@ step() {
 }
 
 step "テスト用コンテナのビルド" docker compose build smrm-test smrm-app
-# chromium は apk で版を固定していないので、どの版で回したかをログへ残す
-step "ブラウザの版" docker compose run --rm --no-deps smrm-test sh -c 'chromium-browser --version; node --version'
+# ブラウザ（Chrome for Testing）と Node の版をログへ残し、Dockerfile.test で固定した版と違えば止める
+step "ブラウザの版" docker compose run --rm --no-deps smrm-test sh -c '
+  "$PUPPETEER_EXECUTABLE_PATH" --version; node --version
+  "$PUPPETEER_EXECUTABLE_PATH" --version | grep -qF " $CHROME_VERSION" \
+    || { echo "ブラウザの版が $CHROME_VERSION ではない" >&2; exit 1; }'
 # ユニット（smrm.calc.test.js）＋ E2E（e2e.test.js・security.e2e.test.js）
 step "ユニット＋E2E" docker compose run --rm smrm-test npm test
 # ユースケース（usecases.e2e.test.js）。状態を共有して順に流すので別に回す

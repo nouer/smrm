@@ -244,7 +244,7 @@ TZ のテストは、jest の中で `process.env.TZ` を後から変えても効
 
 ## 3. E2Eテスト仕様
 
-テスト環境: Docker コンテナ内 Puppeteer (Chromium headless)
+テスト環境: Docker コンテナ内 Puppeteer 24 ＋ Chrome for Testing 158.0.8127.107（headless。Node 22、版は `Dockerfile.test` で固定）
 テスト対象: `http://smrm-app:80` (nginx)
 
 ### 3.1 基本表示テスト

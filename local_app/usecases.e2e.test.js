@@ -69,7 +69,7 @@ describe('ユースケースE2E: smrm', () => {
         console.log(`[UC-E2E] baseUrl = ${baseUrl}`);
 
         browser = await puppeteer.launch({
-            headless: 'new',
+            headless: true,
             timeout: 60000,
             protocolTimeout: 120000,
             args: [

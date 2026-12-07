@@ -69,7 +69,7 @@ describe('E2E Test: smrm App', () => {
 
         console.log('[E2E] launching Chromium...');
         browser = await puppeteer.launch({
-            headless: 'new',
+            headless: true,
             timeout: 60000,
             protocolTimeout: 120000,
             args: [

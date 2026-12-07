@@ -46,6 +46,7 @@ bash scripts/rebuild.sh
 npx jest --selectProjects unit
 
 # 全テスト（ユニット + E2E + ユースケース）。1段ごとに期限（既定900秒）。CI もこれを使う
+# テスト用コンテナは Node 22 ＋ Chrome for Testing（版は Dockerfile.test の CHROME_VERSION。上げ方は README）
 bash scripts/test.sh
 
 # ユニット + E2E（ホストで）
@@ -61,7 +62,7 @@ python3 scripts/md-to-html.py     # Markdown→HTML変換
 bash scripts/generate_version.sh  # バージョン情報生成（version.js）
 
 # マニュアル・紹介ページの画面写真（docs/images/01〜15）を撮り直す
-# アプリを起動した状態で、日本語フォントのある手元で実行（テスト用コンテナは文字が化ける）
+# アプリを起動した状態で、手元の Chrome で実行（CHROME_BIN で指定可）
 PUPPETEER_SKIP_DOWNLOAD=1 npm ci   # 初回のみ。ブラウザは手元の Chrome を使う
 node tools/take_screenshots.js     # ONLY=03,12 で番号を限定、SMRM_URL で撮影先を変更
 bash scripts/build-docs.sh         # 撮った写真を docs-images と manual.html へ反映

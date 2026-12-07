@@ -53,7 +53,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
 
     beforeAll(async () => {
         browser = await puppeteer.launch({
-            headless: 'new',
+            headless: true,
             timeout: 60000,
             protocolTimeout: 90000,
             args: [
@@ -72,7 +72,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
     });
 
     async function openFreshPage(url = BASE_URL) {
-        context = await browser.createIncognitoBrowserContext();
+        context = await browser.createBrowserContext();
         page = await context.newPage();
         page.setDefaultTimeout(20000);
         pageErrors = [];

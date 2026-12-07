@@ -1,23 +1,22 @@
 # 版は digest で固定する（更新手順は README の「テスト用イメージの版の更新」）
-FROM node:18-alpine@sha256:8d6421d663b4c28fd3ebc498332f249011d118945588d0a35cb9bc4b8ca09d9e
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
-# apk のパッケージ（chromium 等）は版を固定しない。alpine の安定版の倉庫は古い版を消すので、
-# 固定するとビルドが壊れる。代わりに scripts/test.sh がテストの頭でブラウザの版をログへ出す
+# ブラウザは Chrome for Testing の版を指定して入れる（alpine の apk の chromium は版を固定できない）。
+# 版を変えるときは CHROME_VERSION と package.json の puppeteer の版を一緒に見直す。
+# puppeteer は 25 から ESM だけになり、Node 22 の Jest 29 では require できないので 24 系（CJS の最後）に置く
+ENV CHROME_VERSION=158.0.8127.107 \
+    TZ=Asia/Tokyo
 
-# Install Chromium and dependencies for Puppeteer
-RUN apk add --no-cache \
-      bash \
-      chromium \
-      nss \
-      freetype \
-      harfbuzz \
-      ca-certificates \
-      ttf-freefont
+# 日本語フォント（画面の写しの文字化けを防ぐ）と tzdata。ブラウザが要る共有ライブラリは
+# @puppeteer/browsers の --install-deps が Chrome for Testing の deb.deps から apt で入れる
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates fonts-noto-cjk tzdata unzip \
+ && npx -y @puppeteer/browsers@3.3.1 install "chrome@${CHROME_VERSION}" --path /opt/chrome --install-deps \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
 
-# Tell Puppeteer to skip installing Chrome. We'll be using the installed package.
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
-    PUPPETEER_SKIP_DOWNLOAD=true \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+# puppeteer にブラウザを落とさせず、上で入れた版を使わせる
+ENV PUPPETEER_SKIP_DOWNLOAD=true \
+    PUPPETEER_EXECUTABLE_PATH=/opt/chrome/chrome/linux-${CHROME_VERSION}/chrome-linux64/chrome
 
 WORKDIR /app
 

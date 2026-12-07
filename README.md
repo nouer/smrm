@@ -101,7 +101,7 @@ node tools/generate_sample_data.js
 | フロントエンド | HTML + vanilla JavaScript (SPA) |
 | データストア | IndexedDB |
 | PWA | Web App Manifest + Service Worker |
-| コンテナ | Docker (nginx:alpine / node:alpine) |
+| コンテナ | Docker (配信 nginx:alpine / テスト node:22-bookworm-slim ＋ Chrome for Testing) |
 | テスト | Jest (単体テスト) + Puppeteer (E2Eテスト) |
 
 ### セットアップ（ローカル開発）
@@ -129,10 +129,16 @@ bash scripts/test.sh
 
 ### テスト用イメージの版の更新
 
-`Dockerfile` と `Dockerfile.test` の `FROM` は、タグに digest を添えて固定しています（`nginx:alpine@sha256:…`）。
-版を上げるときは、`docker pull nginx:alpine` と `docker pull node:18-alpine` のあとに `docker inspect --format '{{index .RepoDigests 0}}' <イメージ>` で新しい digest を読み、`FROM` の `@sha256:` 以降を書き換え、`bash scripts/test.sh` が通ったらコミットする流れです。
+`Dockerfile`（`nginx:alpine`）と `Dockerfile.test`（`node:22-bookworm-slim`）の `FROM` は、タグに digest を添えて固定しています。
+版を上げるときは `docker buildx imagetools inspect <イメージ>:<タグ>` の先頭の `Digest:` を読み、`FROM` の `@sha256:` 以降を書き換え、`bash scripts/test.sh` が通ったらコミットします。
 CI の `.github/workflows/test.yml` の actions もコミット SHA で固定しているので、上げるときは `gh api repos/actions/checkout/git/ref/tags/<版>` で SHA を読み、行末のコメントの版と一緒に書き換えます。
-chromium などの apk のパッケージは、alpine の倉庫が古い版を消すので固定していません。回したときの版は `scripts/test.sh` のログの「ブラウザの版」で確かめられます。
+
+テストのブラウザは Chrome for Testing の版を指定して入れています（`Dockerfile.test` の `CHROME_VERSION`）。版を上げる手順は次のとおりです。
+
+1. `curl -s https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json` で Stable の版を読み、`CHROME_VERSION` を書き換える
+2. その版に合う puppeteer を選ぶ。puppeteer は 25 から ESM だけになり、Node 22 の Jest 29 からは `require` できないため、いまは CJS の最後の 24 系（`24.43.1`）に置いている。上げるなら Jest と Node の側も合わせて見直す
+3. `PUPPETEER_SKIP_DOWNLOAD=1 npm install --package-lock-only` で lock を更新する
+4. `bash scripts/test.sh` を回す。「ブラウザの版」の段が `CHROME_VERSION` と違う版を見たら止まるので、ログの版が狙いどおりかもそこで分かる
 
 ---
 

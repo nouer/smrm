@@ -157,7 +157,7 @@ async function openFresh(page) {
 async function main() {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'smrm-shots-'));
     const browser = await puppeteer.launch({
-        headless: 'new',
+        headless: true,
         executablePath: findBrowser(),
         userDataDir: profile,
         args: ['--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--lang=ja-JP'],
