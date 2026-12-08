@@ -3,7 +3,7 @@
  * アセットキャッシュによる完全オフライン対応
  */
 
-const CACHE_NAME = 'smrm-v1.0.0-9c719d61625e';
+const CACHE_NAME = 'smrm-v1.0.0-0a79ddef5036';
 
 const PRECACHE_ASSETS = [
     '/',

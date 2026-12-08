@@ -53,6 +53,8 @@ const ACTIVATE_DEADLINE_STALL_MS = 45000;
  * 起こし直しは呼び直しが効かないことがあるので、ACTIVATE_DEADLINE_STALL_MS で確かめる
  */
 const RETRY_RESCUE_BEFORE_MS = 500;
+/** 古い版の画面で押して古い版へ戻ったあと、取り込み中・待機中の SW が無くなるまでの期限（止めかけ当たりが無い回） */
+const SETTLE_DEADLINE_MS = 30000;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 /** 古い本番の版（scripts/test.sh が書き出したもの）。古い順に並べる */
@@ -354,16 +356,20 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
     /**
      * Service Worker の状態の移り変わりを CDP で見張り、古い SW の止めかけ当たり（Chrome 158 の不具合）を見分ける。
      * 新しい SW が installed になった後、有効な古い SW が stopping から starting へ戻ったら「起こし直された」とする。
-     * restartAfterInstalledMs は、起こし直しが installed の何 ms 後だったか。
+     * restartAfterInstalledMs は、起こし直しが installed の何 ms 後だったか。activatedAt は新しい SW が activated になった時刻。
+     * reloadOnOldStopping（回数）なら、古い SW が stopping になった瞬間に CDP で読み直す。最初の stopping から数えてその回数まで
+     * （当たる時機をわざと作る。UPD-OLD-*-reload-at-stopping）。restarts は起こし直しのすべての時刻（installed からの ms）。
      * trace は時刻つきの記録（期限を超えた回に出して、何が起きていたかを見る）
      */
-    const watchOldSwRestart = async (page) => {
+    const watchOldSwRestart = async (page, { reloadOnOldStopping = 0 } = {}) => {
         const cdp = await page.target().createCDPSession();
         const t0 = Date.now();
         const watch = {
-            trace: [], newId: null, installedAt: 0, oldStopping: false, oldRestarted: false, restartAfterInstalledMs: null,
+            trace: [], newId: null, installedAt: 0, activatedAt: 0, oldStopping: false, oldStoppedAfterInstalledMs: null,
+            stoppings: [], reloads: [], restarts: [], reloadedAt: 0, oldRestarted: false, restartAfterInstalledMs: null, cdp,
             detach: () => cdp.detach().catch(() => {})
         };
+        const lastStatus = new Map();
         cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
             for (const sw of versions) {
                 watch.trace.push(`${Date.now() - t0}ms 版${sw.versionId} ${sw.status} ${sw.runningStatus}`);
@@ -371,12 +377,33 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
                     watch.newId = sw.versionId;
                     watch.installedAt = Date.now();
                 }
+                if (watch.newId !== null && sw.versionId === watch.newId && sw.status === 'activated' && !watch.activatedAt) {
+                    watch.activatedAt = Date.now();
+                }
                 const isOld = watch.newId !== null && sw.versionId !== watch.newId && sw.status === 'activated';
                 if (!isOld) continue;
-                if (sw.runningStatus === 'stopping') watch.oldStopping = true;
-                if (sw.runningStatus === 'starting' && watch.oldStopping && !watch.oldRestarted) {
-                    watch.oldRestarted = true;
-                    watch.restartAfterInstalledMs = Date.now() - watch.installedAt;
+                const sinceInstalled = Date.now() - watch.installedAt;
+                // 同じ状態の知らせが続けて来ることがある（starting が3回など）。移り変わった時だけ数える
+                const prev = lastStatus.get(sw.versionId);
+                lastStatus.set(sw.versionId, sw.runningStatus);
+                if (prev === sw.runningStatus) continue;
+                if (sw.runningStatus === 'stopping') {
+                    if (!watch.oldStopping) watch.oldStoppedAfterInstalledMs = sinceInstalled;
+                    watch.oldStopping = true;
+                    watch.stoppings.push(sinceInstalled);
+                    if (watch.reloads.length < Number(reloadOnOldStopping)) {
+                        watch.reloadedAt = Date.now();
+                        watch.reloads.push(sinceInstalled);
+                        cdp.send('Page.reload').catch(() => {});
+                    }
+                }
+                if (sw.runningStatus === 'starting' && watch.oldStopping
+                    && watch.restarts.length < watch.stoppings.length) {
+                    watch.restarts.push(sinceInstalled);
+                    if (!watch.oldRestarted) {
+                        watch.oldRestarted = true;
+                        watch.restartAfterInstalledMs = sinceInstalled;
+                    }
                 }
             }
         });
@@ -397,9 +424,14 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
      * 古い版の画面で「今すぐ更新」を押し、dir の版へ移るまでを利用者と同じ操作で進める。
      * 古い版のコードは、新しい SW の取り込み中に押すと古い版のまま読み直し、案内がもう一度出る（今の版で直した不具合）。
      * また古い版の案内は、画面が下へ送られているとヘッダーの下に潜る。押すとヘッダーに当たり先頭へ戻るので、利用者は先頭で押し直す
+     * 古い版のコードは押すとすぐ読み直す（新しい SW の取り込み中でも）。その読み直しが止めかけの古い SW に当たると（Chrome 158 の
+     * 止めかけ当たり）新しい SW が約30秒 installed のまま止まるので、次の操作の前の「取り込み中・待機中の SW が無くなる」待ちは
+     * 2段の期限で見る。watch（画面を開く前・更新を確かめる前に付けた watchOldSwRestart）で古い SW の起こし直しを見た回だけ
+     * ACTIVATE_DEADLINE_STALL_MS、見なかった回は SETTLE_DEADLINE_MS
+     * @param {object} [watch] watchOldSwRestart の結果。無ければ SETTLE_DEADLINE_MS だけで見る
      * @returns {Promise<string>} どう移ったか（例: press、press→reopen）
      */
-    const pressUntilOn = async (page, dir) => {
+    const pressUntilOn = async (page, dir, watch = null) => {
         const steps = [];
         await waitBanner(page);
         for (let round = 0; round < 3; round++) {
@@ -417,8 +449,16 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
             // 古い版へ戻った。古い版はそろっている（混ざっていない）
             await expectLoadedFrom(page, dirOfBuild(await runningBuild(page)));
             // 取り込み中・待機中の SW が無くなる（有効になるか、失敗して捨てられる）まで待ってから次の操作へ
+            const started = Date.now();
             await page.waitForFunction(() => navigator.serviceWorker.getRegistration()
-                .then(r => !!r && !r.installing && !r.waiting), { timeout: 30000, polling: 200 });
+                .then(r => !!r && !r.installing && !r.waiting), { timeout: ACTIVATE_DEADLINE_STALL_MS + 5000, polling: 200 });
+            const waited = Date.now() - started;
+            const stalled = !!watch && watch.oldRestarted;
+            if (stalled || waited >= SETTLE_DEADLINE_MS) {
+                console.log(`[UPD] 押した後の有効化の待ち ${waited}ms・古い SW の起こし直し${stalled ? `あり（installed の ${watch.restartAfterInstalledMs}ms 後）` : 'なし'}`
+                    + (watch ? '\n  ' + watch.trace.join('\n  ') : ''));
+            }
+            expect(waited).toBeLessThan(stalled ? ACTIVATE_DEADLINE_STALL_MS : SETTLE_DEADLINE_MS);
         }
         throw new Error(`3回の操作で新しい版へ移らない: ${steps.join('→')}`);
     };
@@ -472,10 +512,13 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
 
             srv.state.root = current.dir;
             const page = await openPage(await launch(profile));
+            // 開くと新しい SW が入り始めるので、開く前に古い SW の起こし直しの見張りを付ける
+            const watch = await watchOldSwRestart(page);
             await gotoApp(page);
             // 開き直した画面はキャッシュの古い版のまま、そろって古い（混ざらない）
             await expectLoadedFrom(page, from.dir);
-            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir)}`);
+            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir, watch)}`);
+            await watch.detach();
             await expectSettledOn(page, current.dir);
         });
 
@@ -514,10 +557,14 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
             expect((await bannerState(page)).shown).toBe(false);
 
             srv.state.offline = false;
+            // 更新を確かめると新しい SW が入り始めるので、その前に古い SW の起こし直しの見張りを付ける
+            const watch = await watchOldSwRestart(page);
             await pressCheck(page);
             await waitBanner(page);
-            // 古い版のコードは取り込み中に押すと古い版へ戻るので、そのときは利用者と同じくもう一度押す
-            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir)}`);
+            // 古い版のコードは取り込み中に押すと古い版へ戻るので、そのときは利用者と同じくもう一度押す。
+            // 古い4つの版は取り込み中に案内を出し、押すとすぐ読み直すので、止めかけの古い SW に当たりうる
+            console.log(`[UPD] ${from.label}: 移り方 = ${await pressUntilOn(page, current.dir, watch)}`);
+            await watch.detach();
             await expectSettledOn(page, current.dir);
         });
     }
@@ -532,11 +579,13 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
 
             srv.state.root = current.dir;
             const page = await openPage(await launch(profile));
+            const watch = await watchOldSwRestart(page);
             await gotoApp(page);
             await expectLoadedFrom(page, newest.dir);
             await waitBanner(page);
             const started = Date.now();
-            console.log(`[UPD] ${newest.label} heavy: 移り方 = ${await pressUntilOn(page, current.dir)}・${Date.now() - started}ms`);
+            console.log(`[UPD] ${newest.label} heavy: 移り方 = ${await pressUntilOn(page, current.dir, watch)}・${Date.now() - started}ms`);
+            await watch.detach();
             expect(Date.now() - started).toBeLessThan(UPDATE_DEADLINE_MS);
             await expectSettledOn(page, current.dir, { records: SAMPLE_RECORDS });
         });
@@ -628,6 +677,74 @@ describe('アップデート: 古い版の端末が新しい版へ移る', () =>
                 await browsers.pop().close();
             }
         }, 3 * (ACTIVATE_DEADLINE_STALL_MS + 60000));
+    }
+
+    // 上の試験は installed の瞬間に読み直すが、止めかけ当たり（古い SW が stopping の瞬間の読み直し）になるかは時機しだいで、
+    // 2026-12-08 までに6回流して、呼び直しの後の起こし直し（ACTIVATE_DEADLINE_STALL_MS で確かめる分岐）は一度も出なかった。
+    // ここでは CDP（ServiceWorker.workerVersionUpdated）で古い SW が stopping になった瞬間に読み直して当たる時機をわざと作り、
+    // 画面の CPU も絞る（全テストと同じく混んだ状態）。回ごとに2つの当て方を交互に試す。
+    //   - 最初の stopping（installed の直後）だけに当てる: sw.js の skipWaiting の呼び直し（installed の約1秒後）が古い SW を
+    //     止めさせ、数秒で有効になるはず（ACTIVATE_DEADLINE_MS で確かめる。呼び直しの効き目）
+    //   - 呼び直しが起こす2回目の stopping にも当てる: 呼び直しの後の起こし直しで、もう救う手が無い。古い SW の待ち時間（約30秒）
+    //     まで止まる（ACTIVATE_DEADLINE_STALL_MS で確かめる。Chrome 158 の制約の分岐）
+    // 期限は reload-at-installed と同じく、起こし直しが installed から RETRY_RESCUE_BEFORE_MS 以降にあった回だけ長いほう。
+    // どちらの回も、開き直すと今の版にそろい、データが残ること。当たり（起こし直し）が1回以上、長い期限の分岐も1回以上通ること
+    if (oldVersions.length) {
+        const newest = oldVersions[0];
+        test(`UPD-OLD-${newest.label}-reload-at-stopping: 古い版（${newest.label}）の画面で、止めかけた古い SW に読み直しが当たって起こし直されても、新しい SW が期限内に有効になり、開き直すと今の版でデータが残る（CPU を絞って最大10回・当たり3回まで）`, async () => {
+            const CPU_THROTTLE_RATE = 4;
+            const MAX_ROUNDS = 10;
+            const WANT_HITS = 3;
+            const rounds = [];
+            let hits = 0;
+            let stalls = 0;
+            for (let round = 0; round < MAX_ROUNDS && (hits < WANT_HITS || stalls === 0); round++) {
+                // 偶数回は最初の stopping だけ、奇数回は呼び直しの後の stopping にも読み直しを当てる
+                const reloadsWanted = round % 2 === 0 ? 1 : 2;
+                const { profile, browser } = await installVersion(newest);
+                await browser.close();
+                browsers.pop();
+                srv.state.root = current.dir;
+                const page = await openPage(await launch(profile));
+                // 開く前に見張りを付ける（開いた画面の更新の確かめで新しい SW が入り始める）
+                const watch = await watchOldSwRestart(page, { reloadOnOldStopping: reloadsWanted });
+                await watch.cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE_RATE });
+                // 開く途中で読み直しが割り込むことがある（その回の読み込みは中断されてよい）
+                await page.goto(srv.url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+                // installed・activated の時刻は CDP の記録から取る（画面は読み直しの最中のことがあり、画面の中を読むと壊れる）
+                const installedDeadline = Date.now() + 30000;
+                while (!watch.installedAt && Date.now() < installedDeadline) await new Promise(r => setTimeout(r, 100));
+                expect(watch.installedAt).toBeGreaterThan(0);
+                const activatedDeadline = watch.installedAt + ACTIVATE_DEADLINE_STALL_MS + 5000;
+                while (!watch.activatedAt && Date.now() < activatedDeadline) await new Promise(r => setTimeout(r, 100));
+                const elapsed = watch.activatedAt ? watch.activatedAt - watch.installedAt : null;
+                const stall = watch.restarts.some(ms => ms >= RETRY_RESCUE_BEFORE_MS);
+                if (watch.oldRestarted) hits++;
+                if (stall) stalls++;
+                const deadline = stall ? ACTIVATE_DEADLINE_STALL_MS : ACTIVATE_DEADLINE_MS;
+                const result = {
+                    round: round + 1, reloadsWanted, stoppingsMs: watch.stoppings, reloadsMs: watch.reloads,
+                    restartsMs: watch.restarts, activateMs: elapsed, deadline
+                };
+                rounds.push(result);
+                console.log(`[UPD] ${newest.label} reload-at-stopping ${round + 1}回目（stopping ${reloadsWanted}回目まで読み直す）: `
+                    + `古い SW の stopping は installed の [${watch.stoppings.join(', ')}]ms 後・読み直し [${watch.reloads.join(', ')}]ms 後`
+                    + `・起こし直し [${watch.restarts.join(', ')}]ms 後${stall ? '（呼び直しの後・止めかけ当たり）' : ''}`
+                    + `・installed から有効まで ${elapsed === null ? '期限切れ' : elapsed + 'ms'}（期限 ${deadline}ms）`
+                    + (elapsed !== null && elapsed < ACTIVATE_DEADLINE_MS ? '' : '\n  ' + watch.trace.join('\n  ')));
+                expect(elapsed).not.toBeNull();
+                expect(elapsed).toBeLessThan(deadline);
+                // CPU の絞りを戻し、開き直す。全ファイルが今の版にそろい、データが残る
+                await watch.cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+                await watch.detach();
+                await gotoApp(page);
+                await expectSettledOn(page, current.dir);
+                await browsers.pop().close();
+            }
+            console.log(`[UPD] ${newest.label} reload-at-stopping まとめ: ${JSON.stringify(rounds)}`);
+            expect(hits).toBeGreaterThanOrEqual(1);
+            expect(stalls).toBeGreaterThanOrEqual(1);
+        }, 900000);
     }
 
     // ============================================================

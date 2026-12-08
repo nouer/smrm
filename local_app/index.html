@@ -16,9 +16,6 @@
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 </head>
 <body>
-    <!-- トースト通知コンテナ -->
-    <div id="toast-container" class="toast-container no-print"></div>
-
     <!-- 左上固定: ページ先頭へ戻るボタン -->
     <button id="scroll-to-top-btn" type="button" class="scroll-to-top-btn no-print" aria-label="一番上に移動" title="一番上に移動">
         <svg class="scroll-to-top-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -31,7 +28,7 @@
     <div id="app-info-display" class="app-info-display no-print"></div>
 
     <!-- ヘッダー -->
-    <!-- ヘッダーと更新の案内は1つの枠で上に固定する（案内がヘッダーの下に潜って押せなくならないように） -->
+    <!-- ヘッダー・更新の案内・エクスポートのお勧め・トーストは1つの枠で上に固定する（互いに潜って押せなくならないように） -->
     <div class="app-top">
     <header class="app-header">
         <h1>シンプルカルテ管理</h1>
@@ -44,7 +41,6 @@
         <button id="update-banner-btn" class="btn btn-sm" type="button">今すぐ更新</button>
         <button id="update-banner-close" class="update-banner-close" type="button" aria-label="閉じる">&times;</button>
     </div>
-    </div>
 
     <!-- エクスポート通知バナー -->
     <div id="export-reminder-banner" class="export-reminder-banner">
@@ -55,6 +51,10 @@
         </label>
         <a href="#" id="export-reminder-to-settings" class="export-reminder-link">設定</a>
         <button id="export-reminder-close" class="export-reminder-close" type="button" aria-label="閉じる">&times;</button>
+    </div>
+
+    <!-- トースト通知コンテナ。上の枠の中の帯として出す（出ている間は枠が伸びて中身が下へずれる。何も覆わない） -->
+    <div id="toast-container" class="toast-container no-print"></div>
     </div>
 
     <!-- タブナビゲーション -->

@@ -71,7 +71,12 @@ describe('セキュリティ・不具合修正 E2E', () => {
         try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (e) { /* 無視 */ }
     });
 
-    async function openFreshPage(url = BASE_URL) {
+    /**
+     * @param {string} [url]
+     * @param {{notices?: boolean, viewport?: {width: number, height: number}}} [opts]
+     *   notices: 初めて開いた端末と同じく、お知らせのトーストとエクスポートのお勧めを止めない。viewport: 開く前に画面の幅を決める
+     */
+    async function openFreshPage(url = BASE_URL, opts = {}) {
         context = await browser.createBrowserContext();
         // アプリが開く別タブ（使い方のリンク・お知らせ）の CSP 違反も集める。
         // 付ける前に出たコンソールも Log.enable で送り直されるので取りこぼさない
@@ -93,7 +98,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
             if (/\[CSP\]|Content Security Policy|Refused to (execute|load|apply|connect|frame)/i.test(text)) cspViolations.push(text);
         });
         page.on('dialog', d => d.dismiss());
-        await page.evaluateOnNewDocument(() => {
+        if (opts.viewport) await page.setViewport(opts.viewport);
+        await page.evaluateOnNewDocument((notices) => {
             window.__x = [];
             window.__csp = [];
             document.addEventListener('securitypolicyviolation', e => {
@@ -101,9 +107,10 @@ describe('セキュリティ・不具合修正 E2E', () => {
                 // 読み直し・画面の移動をまたいで集められるよう、コンソールにも出す（テスト側が拾う）
                 console.error(`[CSP] ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
             });
+            if (notices) return;
             localStorage.setItem('smrm_notification_enabled', '0');
             localStorage.setItem('smrm_export_reminder_enabled', '0');
-        });
+        }, !!opts.notices);
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
         if (url === BASE_URL) await waitReady();
     }
@@ -1106,5 +1113,94 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await openEditR1();
         expect(await shownMap(['#edit-condition-notes'])).toEqual({ '#edit-condition-notes': true });
         expect(await page.$eval('#edit-condition-notes', el => el.value)).toBe('寝不足');
+    });
+    // ============================================================
+    // 初めて開いた端末のトースト（BUG-T1）
+    // ============================================================
+
+    /** 描き終わるまで（トーストの出入りで上の枠の高さが変わった後）待つ */
+    const nextFrames = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    /**
+     * 上の部品（題名・更新の案内・エクスポートのお勧め・タブの並び）とトーストの重なりと、上の操作が押せるか（elementFromPoint）を調べる。
+     * tabs: false は下へ送った画面。タブの並びは上に固定しないので、固定の枠の下へ流れて見えなくなるのが本来の形で、見ない
+     */
+    const topLayout = ({ tabs = true } = {}) => page.evaluate((checkTabs) => {
+        const shown = (el) => !!el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+        const crosses = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const parts = { header: '.app-header', update: '#update-banner', exportReminder: '#export-reminder-banner' };
+        if (checkTabs) parts.tabs = '#tab-nav';
+        const toasts = [...document.querySelectorAll('#toast-container .toast')].filter(shown);
+        const overlaps = [];
+        for (const [name, sel] of Object.entries(parts)) {
+            const el = document.querySelector(sel);
+            if (!shown(el)) continue;
+            toasts.forEach((t, i) => {
+                if (crosses(t.getBoundingClientRect(), el.getBoundingClientRect())) overlaps.push(`トースト${i + 1}×${name}`);
+            });
+        }
+        const controls = ['#header-manual-link', '#scroll-to-top-btn', '#update-banner-btn', '#update-banner-close',
+            '#export-reminder-dont-show', '#export-reminder-to-settings', '#export-reminder-close', '#toast-container .toast-clickable'];
+        if (checkTabs) controls.push(...[...document.querySelectorAll('#tab-nav button')].map(b => `#tab-nav button[data-tab="${b.dataset.tab}"]`));
+        const blocked = [];
+        for (const sel of controls) {
+            const el = document.querySelector(sel);
+            if (!shown(el)) continue;
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (!hit || !(hit === el || el.contains(hit))) blocked.push(`${sel} → ${hit ? (hit.id || hit.className || hit.tagName) : 'null'}`);
+        }
+        return { toasts: toasts.length, overlaps, blocked };
+    }, tabs);
+
+    // 本番を幅 375px で初めて開くと、お知らせのトースト（自動で消えない）が題名とエクスポートのお勧めの文字を覆っていた（2026-12-08）。
+    // トーストは上の枠（.app-top）の中の帯として出し、出ている間は枠が伸びて中身が下へずれる。何も覆わない
+    test.each([[375, 667], [1280, 800]])('BUG-T1: 幅 %dpx・初めて開いた端末で、お知らせのトーストが題名・エクスポートのお勧め・更新の案内・タブの並びを覆わず、上の操作とタブが押せる', async (width, height) => {
+        await openFreshPage(BASE_URL, { notices: true, viewport: { width, height } });
+        await page.waitForFunction(() => !!document.querySelector('#toast-container .toast-clickable.show')
+            && getComputedStyle(document.getElementById('export-reminder-banner')).display !== 'none', { timeout: 30000 });
+        await nextFrames();
+        // 開いた直後
+        expect(await topLayout()).toEqual({ toasts: 1, overlaps: [], blocked: [] });
+
+        // 更新の案内が出ても
+        await page.evaluate(() => showUpdateBanner());
+        await nextFrames();
+        expect(await topLayout()).toEqual({ toasts: 1, overlaps: [], blocked: [] });
+
+        // 別のトーストが足されても
+        await page.evaluate(() => showMessage(null, '保存しました', 'success'));
+        await page.waitForFunction(() => document.querySelectorAll('#toast-container .toast.show').length === 2);
+        await nextFrames();
+        expect(await topLayout()).toEqual({ toasts: 2, overlaps: [], blocked: [] });
+
+        // 下へ送った画面でも（設定のタブは長い）
+        await clickTab('settings');
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await nextFrames();
+        expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+        expect(await topLayout({ tabs: false })).toEqual(expect.objectContaining({ overlaps: [], blocked: [] }));
+
+        // 画面の上に重なる窓（顧客の登録）を開いている間のトーストは、窓の暗い幕より上に出る（幕の下に隠れない）
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await clickTab('customers');
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        await page.evaluate(() => showMessage(null, '入力を確かめてください', 'error'));
+        await nextFrames();
+        expect(await page.evaluate(() => {
+            const t = [...document.querySelectorAll('#toast-container .toast-error')].pop();
+            const r = t.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!hit && t.contains(hit);
+        })).toBe(true);
+        // 窓を閉じると、残ったトースト（誤りは自動で消えない）は枠の中の帯に戻り、何も覆わない
+        await page.click('#customer-form-cancel');
+        if (await page.evaluate(() => document.getElementById('confirm-overlay').classList.contains('show'))) await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.querySelector('.overlay.show'));
+        await nextFrames();
+        expect(await topLayout()).toEqual(expect.objectContaining({ overlaps: [], blocked: [] }));
+        expect(await page.evaluate(() => document.getElementById('toast-container').closest('.app-top') !== null)).toBe(true);
+        expect(pageErrors).toEqual([]);
     });
 });

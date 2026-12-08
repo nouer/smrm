@@ -84,8 +84,8 @@ body {
     box-shadow: var(--shadow-md);
 }
 
-/* ヘッダーと更新の案内をまとめて上に固定する。案内だけを top を決め打ちで固定すると、
-   ヘッダーの高さ（「使い方」や Build 表示で変わる）とずれて、案内がヘッダーの下に潜る */
+/* ヘッダー・更新の案内・エクスポートのお勧め・トーストをまとめて上に固定する。どれかだけを top を決め打ちで固定すると、
+   ヘッダーの高さ（「使い方」や Build 表示で変わる）とずれて、ヘッダーの下に潜る */
 .app-top {
     position: sticky;
     top: 0;
@@ -234,9 +234,6 @@ a.btn {
     gap: 12px;
     font-size: 0.85em;
     flex-wrap: wrap;
-    position: sticky;
-    top: 44px;
-    z-index: 98;
 }
 
 .export-reminder-banner #export-reminder-text {
@@ -1057,17 +1054,31 @@ a.btn {
 
 /* === メッセージ === */
 /* === トースト通知 === */
+/* 上の枠（.app-top）の中、エクスポートのお勧めの下の帯。出ている間は枠が伸びて中身が下へずれ、題名・案内・タブを覆わない。
+   固定（fixed）で重ねると、自動で消えないお知らせのトーストが題名とエクスポートのお勧めの文字を覆った（2026-12-08 本番・幅 375px） */
 .toast-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background: var(--gray-50);
+}
+
+.toast-container:not(:empty) {
+    padding: 8px 5%;
+}
+
+/* 重なる窓（.overlay）が開いている間は、script.js（placeToastHost）がトーストの入れ物を枠の外へ出して窓の暗い幕より上に重ねる
+   （枠の中のままだと幕の下に隠れ、窓の中の入力の誤りが見えない）。窓を閉じれば枠の中の帯に戻る */
+.toast-container.toast-container-floating {
     position: fixed;
     top: 52px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 10000;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
     width: 90%;
-    max-width: 480px;
+    padding: 0;
+    background: none;
     pointer-events: none;
 }
 
@@ -1076,19 +1087,20 @@ a.btn {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    width: 100%;
+    max-width: 480px;
     padding: 10px 16px;
     border-radius: 8px;
     font-size: 0.9em;
     box-shadow: 0 4px 12px rgba(0,0,0,0.15);
     pointer-events: auto;
     opacity: 0;
-    transform: translateY(-12px);
-    transition: opacity 0.3s, transform 0.3s;
+    /* 帯の中に出すので、上へずらして出さない（ずらすと出る途中に上のエクスポートのお勧めへ重なる） */
+    transition: opacity 0.3s;
 }
 
 .toast.show {
     opacity: 1;
-    transform: translateY(0);
 }
 
 .toast-text {
