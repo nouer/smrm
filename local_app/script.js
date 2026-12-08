@@ -748,7 +748,6 @@ function handleActionClick(event) {
 }
 
 function showMessage(_elementId, text, type) {
-    const container = document.getElementById('toast-container');
     const toast = document.createElement('div');
     toast.className = `toast toast-${type || 'info'}`;
 
@@ -764,8 +763,7 @@ function showMessage(_elementId, text, type) {
     closeBtn.addEventListener('click', () => dismissToast(toast));
     toast.appendChild(closeBtn);
 
-    container.appendChild(toast);
-    requestAnimationFrame(() => toast.classList.add('show'));
+    addToast(toast, type || 'info');
 
     if (type !== 'error') {
         toast._autoTimer = setTimeout(() => dismissToast(toast), 3000);
@@ -2187,10 +2185,7 @@ function showProgressToast() {
     body.appendChild(barContainer);
     toast.appendChild(body);
 
-    if (container) {
-        container.appendChild(toast);
-        requestAnimationFrame(() => toast.classList.add('show'));
-    }
+    if (container) addToast(toast, 'progress');
 
     return {
         update(label, pct) {
@@ -2742,19 +2737,38 @@ function hideUpdateBanner() {
 }
 
 /**
- * トーストの入れ物の置き場所を決める。ふだんは上の枠（.app-top）の中の帯（エクスポートのお勧めの下）に置き、
+ * いちばん上に開いている窓（.overlay.show）。重なりの順（z-index）が大きいほう、同じなら文書で後のほう
+ */
+function topOpenOverlay() {
+    const open = [...document.querySelectorAll('.overlay.show')];
+    if (open.length === 0) return null;
+    const z = (el) => Number(getComputedStyle(el).zIndex) || 0;
+    return open.reduce((top, el) => (z(el) >= z(top) ? el : top));
+}
+
+/**
+ * トーストの入れ物の置き場所を決める。ふだんは上の枠（.app-top）の中、タブの並びの下の帯に置き、
  * 出ている間は枠が伸びて中身が下へずれる（題名・案内・タブを覆わない）。
- * 重なる窓（.overlay）が開いている間だけ、枠の外（body の末尾）へ出して窓の暗い幕より上に重ねる。
- * 枠は上に固定（sticky）していて重なりの階層を閉じるので、枠の中のままだと幕の下に隠れ、窓の中の入力の誤りが見えない
+ * 窓（.overlay）が開いている間は、いちばん上の窓の中、見出し（h3）のすぐ下の帯へ移す（入力欄より上。何も覆わない）。
+ * 上から重ねると窓の見出しを覆い、枠の中のままだと窓の暗い幕の下に隠れる（2026-12-08）。窓を閉じれば枠の帯に戻る。
+ * 自動で消える成功の知らせ（.toast-success）は入れ物の中でも画面の下に浮かせる（style.css）ので、帯の高さを変えない
  */
 function placeToastHost() {
     const container = document.getElementById('toast-container');
     const top = document.querySelector('.app-top');
     if (!container || !top) return;
-    const floating = !!document.querySelector('.overlay.show');
-    const host = floating ? document.body : top;
-    if (container.parentElement !== host) host.appendChild(container);
-    container.classList.toggle('toast-container-floating', floating);
+    const overlay = topOpenOverlay();
+    if (!overlay) {
+        if (container.parentElement !== top) top.appendChild(container);
+        return;
+    }
+    const content = overlay.querySelector('.overlay-content, .media-lightbox-content') || overlay;
+    const heading = content.querySelector(':scope > h3');
+    if (heading) {
+        if (heading.nextElementSibling !== container) heading.after(container);
+    } else if (content.firstElementChild !== container) {
+        content.prepend(container);
+    }
 }
 
 /** 重なる窓の開け閉め（.overlay の show）を見張り、トーストの置き場所を合わせる */
@@ -2763,6 +2777,25 @@ function initToastHost() {
     const observer = new MutationObserver(placeToastHost);
     overlays.forEach((el) => observer.observe(el, { attributes: true, attributeFilter: ['class'] }));
     placeToastHost();
+}
+
+/**
+ * トーストを入れ物に足す。読み上げの役割を付ける（誤りは alert、それ以外は status・polite）。
+ * 窓の中の帯は窓の中身と一緒に送られるので、帯に出した知らせは見える所まで窓の中を送る
+ */
+function addToast(toast, type) {
+    const container = document.getElementById('toast-container');
+    if (type === 'error') {
+        toast.setAttribute('role', 'alert');
+    } else {
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
+    }
+    container.appendChild(toast);
+    if (type !== 'success' && container.closest('.overlay')) {
+        container.scrollIntoView({ block: 'nearest' });
+    }
+    requestAnimationFrame(() => toast.classList.add('show'));
 }
 
 function initUpdateBanner() {
@@ -3195,7 +3228,6 @@ async function checkNotification() {
 }
 
 function showNotificationToast(text) {
-    const container = document.getElementById('toast-container');
     const toast = document.createElement('div');
     toast.className = 'toast toast-info toast-clickable';
 
@@ -3219,8 +3251,7 @@ function showNotificationToast(text) {
         openNotificationPage();
     });
 
-    container.appendChild(toast);
-    requestAnimationFrame(() => toast.classList.add('show'));
+    addToast(toast, 'info');
 }
 
 function openNotificationPage() {

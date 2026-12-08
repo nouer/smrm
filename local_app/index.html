@@ -28,7 +28,7 @@
     <div id="app-info-display" class="app-info-display no-print"></div>
 
     <!-- ヘッダー -->
-    <!-- ヘッダー・更新の案内・エクスポートのお勧め・トーストは1つの枠で上に固定する（互いに潜って押せなくならないように） -->
+    <!-- ヘッダー・更新の案内・エクスポートのお勧め・タブの並び・トーストは1つの枠で上に固定する（互いに潜って押せなくならないように） -->
     <div class="app-top">
     <header class="app-header">
         <h1>シンプルカルテ管理</h1>
@@ -53,10 +53,6 @@
         <button id="export-reminder-close" class="export-reminder-close" type="button" aria-label="閉じる">&times;</button>
     </div>
 
-    <!-- トースト通知コンテナ。上の枠の中の帯として出す（出ている間は枠が伸びて中身が下へずれる。何も覆わない） -->
-    <div id="toast-container" class="toast-container no-print"></div>
-    </div>
-
     <!-- タブナビゲーション -->
     <nav class="tab-nav" id="tab-nav">
         <button data-tab="customers" class="active">顧客</button>
@@ -64,6 +60,12 @@
         <button data-tab="history">履歴</button>
         <button data-tab="settings">設定</button>
     </nav>
+
+    <!-- トースト通知コンテナ。上の枠の中、タブの並びの下の帯として出す（出ている間は枠が伸びて中身が下へずれる。何も覆わない）。
+         窓が開いている間は窓の見出しの下へ移る。自動で消える成功の知らせだけは帯に入れず、画面の下に浮かせる（script.js・style.css） -->
+    <div id="toast-container" class="toast-container no-print"></div>
+    </div>
+
 
     <!-- 顧客タブ -->
     <div id="tab-customers" class="tab-content active">

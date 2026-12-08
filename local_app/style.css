@@ -82,6 +82,9 @@ body {
     -webkit-tap-highlight-color: transparent;
     justify-content: space-between;
     box-shadow: var(--shadow-md);
+    /* 同じ枠（.app-top）の後ろの帯（案内・タブの並び）より上に描き、影が帯に隠れないようにする */
+    position: relative;
+    z-index: 1;
 }
 
 /* ヘッダー・更新の案内・エクスポートのお勧め・トーストをまとめて上に固定する。どれかだけを top を決め打ちで固定すると、
@@ -194,6 +197,9 @@ a.btn {
     gap: 12px;
     font-size: 0.85em;
     font-weight: 500;
+    /* 題名の影より上に描く（これまでどおり、案内が題名のすぐ下に影なしで付く） */
+    position: relative;
+    z-index: 2;
 }
 
 .update-banner .btn {
@@ -1054,8 +1060,9 @@ a.btn {
 
 /* === メッセージ === */
 /* === トースト通知 === */
-/* 上の枠（.app-top）の中、エクスポートのお勧めの下の帯。出ている間は枠が伸びて中身が下へずれ、題名・案内・タブを覆わない。
-   固定（fixed）で重ねると、自動で消えないお知らせのトーストが題名とエクスポートのお勧めの文字を覆った（2026-12-08 本番・幅 375px） */
+/* 上の枠（.app-top）の中、タブの並びの下の帯。出ている間は枠が伸びて中身が下へずれ、題名・案内・タブを覆わない。
+   固定（fixed）で重ねると、自動で消えないお知らせのトーストが題名とエクスポートのお勧めの文字を覆った（2026-12-08 本番・幅 375px）。
+   窓（.overlay）が開いている間は、script.js（placeToastHost）が入れ物を窓の見出しのすぐ下へ移す */
 .toast-container {
     display: flex;
     flex-direction: column;
@@ -1064,22 +1071,18 @@ a.btn {
     background: var(--gray-50);
 }
 
-.toast-container:not(:empty) {
+/* 帯に出す知らせ（成功の知らせ以外）があるときだけ帯に高さを持たせる。成功の知らせは下に浮くので帯を伸ばさない */
+.toast-container:has(> .toast:not(.toast-success)) {
     padding: 8px 5%;
 }
 
-/* 重なる窓（.overlay）が開いている間は、script.js（placeToastHost）がトーストの入れ物を枠の外へ出して窓の暗い幕より上に重ねる
-   （枠の中のままだと幕の下に隠れ、窓の中の入力の誤りが見えない）。窓を閉じれば枠の中の帯に戻る */
-.toast-container.toast-container-floating {
-    position: fixed;
-    top: 52px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 10000;
-    width: 90%;
-    padding: 0;
+/* 窓の中の帯は、窓の白い地のまま、見出しと入力欄の間に置く */
+.overlay .toast-container {
     background: none;
-    pointer-events: none;
+}
+
+.overlay .toast-container:has(> .toast:not(.toast-success)) {
+    padding: 0 0 12px;
 }
 
 .toast {
@@ -1130,6 +1133,23 @@ a.btn {
     background: var(--success-light);
     color: var(--success);
     border: 1px solid #86efac;
+}
+
+/* 自動で消える成功の知らせは帯に入れず、画面の下に浮かせる。帯に入れると、消えるときに上の枠が縮んで中身が上へずれた。
+   押す操作は下へ通す（下のボタンを押す邪魔をしない。3秒で消えるので閉じるボタンも要らない）。窓が開いている間も同じ */
+.toast.toast-success {
+    position: fixed;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    width: 90%;
+    z-index: 10000;
+    pointer-events: none;
+}
+
+/* 押せない知らせに閉じるボタンを見せると、押せそうに見えて押しても効かない */
+.toast.toast-success .toast-close {
+    display: none;
 }
 
 .toast-error {

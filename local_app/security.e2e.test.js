@@ -1154,39 +1154,79 @@ describe('セキュリティ・不具合修正 E2E', () => {
     }, tabs);
 
     // 本番を幅 375px で初めて開くと、お知らせのトースト（自動で消えない）が題名とエクスポートのお勧めの文字を覆っていた（2026-12-08）。
-    // トーストは上の枠（.app-top）の中の帯として出し、出ている間は枠が伸びて中身が下へずれる。何も覆わない
-    test.each([[375, 667], [1280, 800]])('BUG-T1: 幅 %dpx・初めて開いた端末で、お知らせのトーストが題名・エクスポートのお勧め・更新の案内・タブの並びを覆わず、上の操作とタブが押せる', async (width, height) => {
+    // トーストは上の枠（.app-top: 題名・更新の案内・エクスポートのお勧め・タブの並び）の中、タブの並びの下の帯として出し、
+    // 出ている間は枠が伸びて中身が下へずれる。何も覆わない
+    test.each([[375, 667], [1280, 800]])('BUG-T1: 幅 %dpx・初めて開いた端末で、お知らせのトーストがタブの並びの下の帯に出て、題名・エクスポートのお勧め・更新の案内・タブの並びを覆わず、上の操作とタブが押せる', async (width, height) => {
         await openFreshPage(BASE_URL, { notices: true, viewport: { width, height } });
         await page.waitForFunction(() => !!document.querySelector('#toast-container .toast-clickable.show')
             && getComputedStyle(document.getElementById('export-reminder-banner')).display !== 'none', { timeout: 30000 });
         await nextFrames();
-        // 開いた直後
+        // 開いた直後。帯はタブの並びの下
         expect(await topLayout()).toEqual({ toasts: 1, overlaps: [], blocked: [] });
+        expect(await page.evaluate(() => document.querySelector('#toast-container .toast-clickable').getBoundingClientRect().top
+            >= document.getElementById('tab-nav').getBoundingClientRect().bottom)).toBe(true);
 
         // 更新の案内が出ても
         await page.evaluate(() => showUpdateBanner());
         await nextFrames();
         expect(await topLayout()).toEqual({ toasts: 1, overlaps: [], blocked: [] });
 
-        // 別のトーストが足されても
-        await page.evaluate(() => showMessage(null, '保存しました', 'success'));
+        // 帯に出る別のトースト（誤り）が足されても
+        await page.evaluate(() => showMessage(null, '入力を確かめてください', 'error'));
         await page.waitForFunction(() => document.querySelectorAll('#toast-container .toast.show').length === 2);
         await nextFrames();
         expect(await topLayout()).toEqual({ toasts: 2, overlaps: [], blocked: [] });
 
-        // 下へ送った画面でも（設定のタブは長い）
+        // 下へ送った画面でも（設定のタブは長い）。タブの並びも上に固定したので、送っても押せる
         await clickTab('settings');
         await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
         await nextFrames();
         expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-        expect(await topLayout({ tabs: false })).toEqual(expect.objectContaining({ overlaps: [], blocked: [] }));
+        expect(await topLayout()).toEqual({ toasts: 2, overlaps: [], blocked: [] });
+        expect(pageErrors).toEqual([]);
+    });
 
-        // 画面の上に重なる窓（顧客の登録）を開いている間のトーストは、窓の暗い幕より上に出る（幕の下に隠れない）
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await clickTab('customers');
+    /** 開いている窓の見出し・入力欄・ボタンと、帯のトーストの重なり。窓の帯の位置（見出しの下・最初の入力欄やボタンより上）も見る */
+    const overlayLayout = (overlaySel) => page.evaluate((sel) => {
+        const ov = document.querySelector(sel);
+        const crosses = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const toasts = [...document.querySelectorAll('#toast-container .toast:not(.toast-success)')];
+        const heading = ov.querySelector('h3');
+        const controls = [...ov.querySelectorAll('input:not([type="hidden"]), select, textarea, button, .form-group label')]
+            .filter(el => el.getClientRects().length > 0 && !el.closest('#toast-container'));
+        const overlaps = [];
+        toasts.forEach((t, i) => {
+            const tr = t.getBoundingClientRect();
+            if (crosses(tr, heading.getBoundingClientRect())) overlaps.push(`トースト${i + 1}×見出し`);
+            controls.forEach((c) => { if (crosses(tr, c.getBoundingClientRect())) overlaps.push(`トースト${i + 1}×${c.id || c.tagName}`); });
+        });
+        const box = document.getElementById('toast-container');
+        const first = controls[0];
+        return {
+            inOverlay: !!box.closest(sel),
+            belowHeading: box.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom,
+            aboveFirstControl: !first || box.getBoundingClientRect().bottom <= first.getBoundingClientRect().top,
+            toasts: toasts.length,
+            overlaps
+        };
+    }, overlaySel);
+
+    // 窓（.overlay）を開いている間のトーストは、窓の見出し（「新規顧客登録」）を覆っていた（2026-12-08。上に重ねていたため）。
+    // 窓が開いている間は、トーストを窓の中の帯（見出しのすぐ下・入力欄より上）に置き、閉じたら上の枠の帯に戻す
+    test.each([[375, 667], [1280, 800]])('BUG-T2: 幅 %dpx・窓を開いている間のトーストは窓の見出しの下の帯に出て、見出し・入力欄・ボタンを覆わず、閉じると上の枠の帯に戻る', async (width, height) => {
+        await openFreshPage(BASE_URL, { notices: true, viewport: { width, height } });
+        await page.waitForFunction(() => !!document.querySelector('#toast-container .toast-clickable.show'), { timeout: 30000 });
         await page.click('#add-customer-btn');
         await page.waitForSelector('#customer-form-overlay.show');
-        await page.evaluate(() => showMessage(null, '入力を確かめてください', 'error'));
+        await page.evaluate(() => showMessage(null, '氏名を入力してください', 'error'));
+        await nextFrames();
+        // お知らせ（開く前から出ていた）と誤りの2つが、窓の中の帯にある
+        expect(await overlayLayout('#customer-form-overlay')).toEqual({
+            inOverlay: true, belowHeading: true, aboveFirstControl: true, toasts: 2, overlaps: []
+        });
+        // 窓の中を一番下まで送ってから出した誤りも、帯（見出しの下）が見える所まで送って見せる
+        await page.evaluate(() => { const c = document.querySelector('#customer-form-overlay .overlay-content'); c.scrollTop = c.scrollHeight; });
+        await page.evaluate(() => showMessage(null, '電話番号の形式が正しくありません', 'error'));
         await nextFrames();
         expect(await page.evaluate(() => {
             const t = [...document.querySelectorAll('#toast-container .toast-error')].pop();
@@ -1194,13 +1234,109 @@ describe('セキュリティ・不具合修正 E2E', () => {
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             return !!hit && t.contains(hit);
         })).toBe(true);
-        // 窓を閉じると、残ったトースト（誤りは自動で消えない）は枠の中の帯に戻り、何も覆わない
+        expect((await overlayLayout('#customer-form-overlay')).overlaps).toEqual([]);
+
+        // 確認の窓が重なると、帯はいちばん上の窓（確認）へ移る（入力があるので、キャンセルで確認が出る）
+        await page.type('#input-customer-name', '山田');
         await page.click('#customer-form-cancel');
-        if (await page.evaluate(() => document.getElementById('confirm-overlay').classList.contains('show'))) await page.click('#confirm-ok');
+        await page.waitForSelector('#confirm-overlay.show');
+        await nextFrames();
+        expect(await overlayLayout('#confirm-overlay')).toEqual(expect.objectContaining({ inOverlay: true, belowHeading: true, aboveFirstControl: true, overlaps: [] }));
+        await page.click('#confirm-ok');
         await page.waitForFunction(() => !document.querySelector('.overlay.show'));
         await nextFrames();
-        expect(await topLayout()).toEqual(expect.objectContaining({ overlaps: [], blocked: [] }));
+        // 窓を閉じると、残ったトースト（誤り・お知らせは自動で消えない）は上の枠の帯に戻り、何も覆わない
         expect(await page.evaluate(() => document.getElementById('toast-container').closest('.app-top') !== null)).toBe(true);
+        expect(await topLayout()).toEqual(expect.objectContaining({ overlaps: [], blocked: [] }));
+        expect(pageErrors).toEqual([]);
+    });
+
+    /** 帯の外の目印の位置（中身がずれていないか） */
+    const contentTop = (sel) => page.$eval(sel, el => Math.round(el.getBoundingClientRect().top));
+    /** いま浮いている成功の知らせの真ん中の高さに el の真ん中が来るよう送り、その点で el が押せるか */
+    const pressableUnderSuccess = (sel, scroller) => page.evaluate((s, sc) => {
+        const t = [...document.querySelectorAll('#toast-container .toast-success')].pop();
+        const el = document.querySelector(s);
+        const tr = t.getBoundingClientRect();
+        const box = sc ? document.querySelector(sc) : null;
+        const delta = (el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2) - (tr.top + tr.height / 2);
+        if (box) box.scrollTop += delta; else window.scrollBy(0, delta);
+        const r = el.getBoundingClientRect();
+        const t2 = t.getBoundingClientRect();
+        // ボタンと知らせ（と、窓の中なら窓の見えている範囲）が重なる矩形の真ん中で押す
+        const clip = box ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+        const left = Math.max(r.left, t2.left, clip.left);
+        const right = Math.min(r.right, t2.right, clip.right);
+        const top = Math.max(r.top, t2.top, clip.top);
+        const bottom = Math.min(r.bottom, t2.bottom, clip.bottom);
+        const underToast = left < right && top < bottom;
+        const x = (left + right) / 2;
+        const y = (top + bottom) / 2;
+        const hit = document.elementFromPoint(x, y);
+        return { underToast, pressable: !!hit && (hit === el || el.contains(hit)) };
+    }, sel, scroller || null);
+
+    // 自動で消える短い知らせ（success）は帯に入れると、消えるときに上の枠が縮んで中身が上へずれた。
+    // success だけは画面の下に浮かせ、押す操作を下へ通す（pointer-events: none）。info・error・お知らせは帯のまま
+    test.each([[375, 667], [1280, 800]])('BUG-T3: 幅 %dpx・成功の知らせは画面の下に浮き、出ている間も消えた後も中身がずれず、真下のボタンが押せる（窓を開いている間も）。知らせには読み上げの役割が付く', async (width, height) => {
+        await openFreshPage(BASE_URL, { viewport: { width, height } });
+        // 顧客を25人入れ、一覧の下の「新規顧客登録」（幅いっぱいのボタン）を知らせの高さまで送れるようにする
+        const customers = Array.from({ length: 25 }, (_, i) => ({
+            id: `c-${i}`, customerCode: `C${String(i + 1).padStart(4, '0')}`, name: `顧客 ${i + 1}`, nameKana: `こきゃく ${i + 1}`, allergies: [], medicalHistory: []
+        }));
+        await importJson(validData({ customers, treatmentRecords: [], media: [] }));
+        await page.waitForFunction(() => !document.querySelector('#toast-container .toast-success'), { timeout: 10000 });
+        await clickTab('customers');
+        await page.waitForFunction(() => document.querySelectorAll('.customer-card').length >= 10);
+        const mark = '#customer-search';
+        const before = await contentTop(mark);
+        await page.evaluate(() => showMessage(null, '保存しました', 'success'));
+        await page.waitForSelector('#toast-container .toast-success.show');
+        await nextFrames();
+        expect(await contentTop(mark)).toBe(before);
+        expect(await page.evaluate(() => {
+            const r = document.querySelector('#toast-container .toast-success').getBoundingClientRect();
+            return r.bottom <= window.innerHeight && r.top > window.innerHeight / 2;
+        })).toBe(true);
+        // 真下のボタン（一覧の下の「新規顧客登録」を知らせの高さへ送る）が押せる
+        expect(await pressableUnderSuccess('#add-customer-btn')).toEqual({ underToast: true, pressable: true });
+        // 消えた後も中身はずれない
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await nextFrames();
+        const beforeGone = await contentTop(mark);
+        await page.waitForFunction(() => !document.querySelector('#toast-container .toast-success'), { timeout: 10000 });
+        await nextFrames();
+        expect(await contentTop(mark)).toBe(beforeGone);
+
+        // 窓を開いている間も同じ（窓の帯に入れず、下に浮かせる）
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        const heading = () => page.$eval('#customer-form-title', el => Math.round(el.getBoundingClientRect().top));
+        const headBefore = await heading();
+        await page.evaluate(() => showMessage(null, '保存しました', 'success'));
+        await page.waitForSelector('#toast-container .toast-success.show');
+        await nextFrames();
+        expect(await heading()).toBe(headBefore);
+        // 窓の中の幅いっぱいの欄（メモ）を知らせの高さへ送る。375px では右下の保存ボタンも知らせの下に来る
+        const underInOverlay = ['#input-customer-memo', ...(width < 600 ? ['#customer-form-save'] : [])];
+        for (const sel of underInOverlay) {
+            expect({ sel, ...(await pressableUnderSuccess(sel, '#customer-form-overlay .overlay-content')) })
+                .toEqual({ sel, underToast: true, pressable: true });
+        }
+
+        // 読み上げの役割: 誤りは alert、それ以外は status（polite）
+        await page.evaluate(() => {
+            showMessage(null, '誤り', 'error');
+            showMessage(null, '知らせ', 'info');
+            showNotificationToast('お知らせ');
+        });
+        expect(await page.$$eval('#toast-container .toast', ts => ts.map(t => [t.className.replace(/\s*show\s*/, ' ').trim(), t.getAttribute('role'), t.getAttribute('aria-live')])))
+            .toEqual(expect.arrayContaining([
+                ['toast toast-success', 'status', 'polite'],
+                ['toast toast-error', 'alert', null],
+                ['toast toast-info', 'status', 'polite'],
+                ['toast toast-info toast-clickable', 'status', 'polite']
+            ]));
         expect(pageErrors).toEqual([]);
     });
 });
