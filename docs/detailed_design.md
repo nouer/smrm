@@ -380,6 +380,15 @@
 
 install の1秒後に skipWaiting() をもう一度呼ぶ（`SKIP_WAITING_RETRY_MS`）。Chrome は古い Service Worker を止めてから新しいほうを有効にするが、止めかけた古い SW が画面の読み直しで起こし直されると、古い SW の待ち時間（約30秒）が過ぎるまで新しい SW を有効にしなかった。これまでの版の画面は案内が出た瞬間（installed の直後）に押すと待たずに読み直すので、この形に当たる。installed の後で呼び直すと、Chrome は有効にできるかを確かめ直し、古い SW をすぐ止めさせる（約1秒で有効になる）。install の中の skipWaiting は installed になる前なので、確かめ直しのきっかけにならない。
 
+ただし、呼び直しが効くかは時機しだいである。古い SW が止まりかけ（stopping）の瞬間に読み直しが当たると、Chrome 158 は古い SW を起こし直し、古い SW の待ち時間（idle timeout、約30秒）が過ぎるまで新しい SW を installed のまま止める。これは Chrome の不具合で、Chromium の main では直っているが 158 には入っていない。installed の直後（数ミリ秒）に起こし直された場合は、約1秒後の呼び直しが古い SW を止めさせ、約2秒で有効になる（2026-12-08 に CDP の記録で確かめた）。呼び直しと前後して起こし直された場合は呼び直しが効かないことがあり（tana では skipWaiting の呼び直しが効かなかった）、アプリ側では直せない。呼び直しは害が無いので残している。
+
+| 項目 | 内容 |
+|---|---|
+| 再現条件 | skipWaiting の後、古い SW が stopping になった瞬間に画面を読み直す。CDP で stopping の瞬間に読み直すと11回中7回再現した。通常の流しでは60回以上起きなかった |
+| 利用者への影響 | 「今すぐ更新」を押して数ミリ秒以内に利用者が自分で読み直したとき（これまでの版の画面が案内の出た瞬間に押されたときを含む）だけ。約30秒で自然に新しい版が有効になり、開き直せば新しい版になる。データは消えない |
+| 試験 | UPD-OLD-（直近の本番）-reload-at-installed は、CDP の `ServiceWorker.workerVersionUpdated` で古い SW の stopping→starting（起こし直し）を見分ける。起こし直しが無い回と、installed から500ms（`RETRY_RESCUE_BEFORE_MS`）より前に起こし直された回（呼び直しが止めさせる）は `ACTIVATE_DEADLINE_MS`（10秒）、それ以降に起こし直された回（止めかけ当たり）は `ACTIVATE_DEADLINE_STALL_MS`（45秒）で確かめる。どちらの回も、開き直して今の版にそろうこととデータが残ることを確かめる |
+| 戻し方 | Chrome 側で直った版へテストの Chrome（`Dockerfile.test` の `CHROME_VERSION`）を上げたら、`ACTIVATE_DEADLINE_STALL_MS` を使う分岐を外し、すべての回を `ACTIVATE_DEADLINE_MS` で確かめる |
+
 install で skipWaiting() するのは、これまでの版の画面が「今すぐ更新」で読み直すだけ（SKIP_WAITING を送らない）なので、待機させるとこれまでの版の端末が移れなくなるため。
 
 ### 8.3 更新適用フロー
