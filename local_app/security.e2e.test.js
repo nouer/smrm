@@ -1339,4 +1339,70 @@ describe('セキュリティ・不具合修正 E2E', () => {
             ]));
         expect(pageErrors).toEqual([]);
     });
+
+    /**
+     * 窓（.overlay）を1つずつ開き、右上の版の表示（#app-info-display）と左上の先頭へ戻るボタンの真ん中、
+     * 窓の中身の左上・右上の角あたりを elementFromPoint で当て、窓の中の要素に当たるかを見る。
+     * 窓は DOM にあるものを全部たどる（窓を足しても漏れない）。開き方は class の show を付けるだけで、重なりの順だけを見る
+     */
+    const overlayCornerHits = () => page.evaluate(() => {
+        const name = (el) => el ? (el.id ? `#${el.id}` : (el.className || el.tagName)) : 'null';
+        const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+        const result = {};
+        for (const overlay of document.querySelectorAll('.overlay')) {
+            overlay.classList.add('show');
+            const content = overlay.querySelector('.overlay-content, .media-lightbox-content');
+            const points = {
+                版の表示: center(document.getElementById('app-info-display')),
+                先頭へ戻る: center(document.getElementById('scroll-to-top-btn'))
+            };
+            const r = content && content.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+                points.左上の角 = [r.left + 6, r.top + 6];
+                points.右上の角 = [r.right - 6, r.top + 6];
+            }
+            const outside = [];
+            for (const [label, [x, y]] of Object.entries(points)) {
+                const hit = document.elementFromPoint(x, y);
+                if (!hit || !overlay.contains(hit)) outside.push(`${label} → ${name(hit)}`);
+            }
+            result[overlay.id] = outside;
+            overlay.classList.remove('show');
+        }
+        return result;
+    });
+
+    // 窓（新規顧客登録など）を開くと、右上の版の表示と左上の先頭へ戻るボタン（どちらも z-index 9999）が窓の上に重なって見えていた（2026-12-08・幅 375px）。
+    // 窓が開いている間は窓の下に描き、窓が開いていないときは今までどおり題名の帯の上に出す
+    test.each([[375, 667], [1280, 800]])('BUG-T4: 幅 %dpx・どの窓を開いても、版の表示と先頭へ戻るボタンは窓の上に出ず、窓の中身の左上・右上は窓の中の要素に当たる。窓が無いときは2つとも題名の帯の上に出る', async (width, height) => {
+        await openFreshPage(BASE_URL, { viewport: { width, height } });
+        await page.waitForFunction(() => (document.getElementById('app-info-display').textContent || '').startsWith('Build:'));
+        // 版の表示は押せない（pointer-events: none）ので当てても素通りする。描く順を当てで見るため、この試験の間だけ当たるようにする
+        await page.evaluate(() => { document.getElementById('app-info-display').style.pointerEvents = 'auto'; });
+        // 窓が無いときは、題名の帯の上で2つとも当たる
+        expect(await page.evaluate(() => ['app-info-display', 'scroll-to-top-btn'].map((id) => {
+            const el = document.getElementById(id);
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return [id, hit === el || el.contains(hit) ? 'その要素' : (hit ? (hit.id || hit.className || hit.tagName) : 'null')];
+        }))).toEqual([['app-info-display', 'その要素'], ['scroll-to-top-btn', 'その要素']]);
+        const ids = await page.evaluate(() => [...document.querySelectorAll('.overlay')].map(o => o.id));
+        expect(ids).toEqual(expect.arrayContaining(['confirm-overlay', 'customer-form-overlay', 'edit-record-overlay',
+            'media-lightbox-overlay', 'record-detail-overlay', 'customer-detail-overlay']));
+        const hits = await overlayCornerHits();
+        expect(hits).toEqual(Object.fromEntries(ids.map(id => [id, []])));
+        // 実際の操作で開いた窓（新規顧客登録）でも同じ
+        await clickTab('customers');
+        await page.click('#add-customer-btn');
+        await page.waitForSelector('#customer-form-overlay.show');
+        expect(await page.evaluate(() => {
+            const overlay = document.getElementById('customer-form-overlay');
+            const r = overlay.querySelector('.overlay-content').getBoundingClientRect();
+            const badge = document.getElementById('app-info-display').getBoundingClientRect();
+            const back = document.getElementById('scroll-to-top-btn').getBoundingClientRect();
+            return [[r.left + 6, r.top + 6], [r.right - 6, r.top + 6],
+                [badge.left + badge.width / 2, badge.top + badge.height / 2], [back.left + back.width / 2, back.top + back.height / 2]]
+                .map(([x, y]) => overlay.contains(document.elementFromPoint(x, y)));
+        })).toEqual([true, true, true, true]);
+    });
 });

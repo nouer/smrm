@@ -128,7 +128,8 @@ a.btn {
     position: fixed;
     top: 8px;
     left: 8px;
-    z-index: 9999;
+    /* 上の枠（.app-top: 100）より上、窓（.overlay: 200〜）より下。9999 だと窓を開いても窓の上に重なって見えた（2026-12-08） */
+    z-index: 150;
     width: 28px;
     height: 28px;
     border-radius: 8px;
@@ -173,7 +174,8 @@ a.btn {
     position: fixed;
     top: 6px;
     right: 10px;
-    z-index: 9999;
+    /* 上の枠（.app-top: 100）より上、窓（.overlay: 200〜）より下。9999 だと窓を開いても窓の上に重なって見えた（2026-12-08） */
+    z-index: 150;
     font-size: 0.65em;
     color: rgba(255, 255, 255, 0.7);
     text-align: right;
